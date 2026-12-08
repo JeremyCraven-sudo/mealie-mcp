@@ -14,13 +14,14 @@ It works with Mealie v3.28.0 through v3.32.0; [docs/COMPATIBILITY.md](docs/COMPA
 |---|---|---|
 | `search_recipes` | read | Search recipes by text; returns slugs |
 | `find_recipes` | read | Find recipes by tags, categories, tools, foods used or avoided, total time, rating, favorites, or not made lately |
-| `suggest_recipes` | read | What to make with the foods at hand, fewest missing ingredients first, with substitutions |
+| `suggest_recipes` | read | What to make with the foods at hand, fewest missing ingredients first: which of them each recipe uses, everything else it needs, and substitutions |
 | `get_recipe` | read | Ingredients and instructions for a recipe, with each step's time when the recipe gives one |
 | `import_recipe_from_url` | write | Scrape a recipe page into Mealie; warns if the page had no recipe |
 | `import_recipe_from_file` | write | Import a recipe from PDF, Word, text or HTML files, or photos of a recipe card, with Mealie's AI |
 | `export_recipe_pdf` | write | Save a printable PDF of a recipe to a folder on this PC (Downloads by default); never overwrites a file |
 | `parse_recipe_ingredients` | write* | Turn free-text ingredient lines into quantity/unit/food (preview unless `apply=true`) |
 | `set_food_section` | write* | File foods under a store section (e.g. ginger → Produce) |
+| `set_food_on_hand` | write* | Mark foods the household always keeps (e.g. the Spices section) as on hand, clear them, or list them |
 | `list_shopping_lists` | read | Shopping lists and their IDs |
 | `create_shopping_list` | write | Create a list (no-op if the name exists) |
 | `rename_shopping_list` | write | Rename a list, e.g. for a store or a specific order |
@@ -44,9 +45,15 @@ filter need v3.29, week entries v3.30, and reordering, PDF export and importing 
 Shopping list items are never deleted: an item that wasn't bought is marked skipped instead. It is checked off and its
 text gets a `[skipped]` tag (or `[skipped: out of stock]`) so the list still records what happened. The only delete tool
 is `remove_meal_plan_entry`, and it is annotated destructive so Claude asks before using it. Read tools are annotated
-read-only. The other write tools are non-destructive, except the two marked * above, which overwrite existing data.
+read-only. The other write tools are non-destructive, except the three marked * above, which overwrite existing data.
 `parse_recipe_ingredients` keeps every original line in `originalText` and leaves anything it isn't confident about
-untouched.
+untouched. With `createFoods=false` it links only lines that match a food Mealie already has, instead of creating
+variants such as "ground cumin" next to "cumin".
+
+Foods on hand are Mealie's own setting, per household. `suggest_recipes` doesn't count them as missing, and Mealie
+leaves them off a shopping list when a whole recipe is added (`add_recipe_to_shopping_list`). Mealie's suggestions only
+compare ingredient lines linked to a food, so `suggest_recipes` also runs each candidate's other lines through Mealie's
+parser, without saving anything, and counts them too.
 
 Parsing is what makes shopping lists useful: structured ingredients carry a food with a store-section label, so a list
 groups by aisle and merges duplicates. For example, orange juice and orange zest become "3 oranges" under Produce.

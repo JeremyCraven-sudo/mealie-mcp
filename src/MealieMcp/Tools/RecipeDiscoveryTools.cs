@@ -136,23 +136,26 @@ public static class RecipeDiscoveryTools
 
     [McpServerTool(Name = "suggest_recipes", Title = "Suggest recipes from what's on hand", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Suggests recipes to make with the foods at hand, fewest missing ingredients first, e.g. \"what can I " +
-                 "make with chicken, rice and broccoli?\". Foods marked on hand in Mealie count too. Each suggestion lists " +
-                 "the foods and tools still missing, and substitutions Mealie knows. A food name matches every Mealie " +
-                 "food containing those words. Only parsed ingredients are compared (see parse_recipe_ingredients).")]
+                 "make with chicken, rice and broccoli?\". Foods marked on hand in Mealie count too (see " +
+                 "set_food_on_hand). Each suggestion lists which of the foods it uses, every ingredient still missing, " +
+                 "substitutions Mealie knows, and missing tools. A food covers kinds of it (\"chicken\": chicken breast, " +
+                 "rotisserie chicken) but not things made from it (chicken broth). A recipe needs at least one " +
+                 "ingredient linked to a food to be suggested (see parse_recipe_ingredients).")]
     public static Task<string> SuggestRecipes(
         MealieClient mealie,
         [Description("Foods at hand, e.g. [\"chicken\", \"rice\", \"broccoli\"].")] string[] foods,
-        [Description("Most missing foods a suggestion may need, up to 20. Staples like salt and oil count as missing " +
-                     "unless they're marked on hand in Mealie.")] int maxMissingFoods = 5,
+        [Description("Most missing ingredients a suggestion may need, up to 20. Staples like salt and oil count as " +
+                     "missing unless they're marked on hand in Mealie.")] int maxMissingFoods = 5,
         [Description("How many suggestions, up to 30.")] int limit = 10,
         CancellationToken ct = default) => Run(async () =>
     {
-        var foodIds = new List<string>();
+        var names = Clean(foods);
+        var mine = new Dictionary<string, string>();
         var foodsMatched = new Dictionary<string, IReadOnlyList<string>>();
         var notInMealie = new List<string>();
-        foreach (var name in Clean(foods))
+        foreach (var name in names)
         {
-            var matches = await MatchFoodsAsync(mealie, name, ct);
+            var matches = (await MatchFoodsAsync(mealie, name, ct)).Where(f => !IsMadeFrom(f.Name, name)).ToList();
             if (matches.Count == 0)
             {
                 notInMealie.Add(name);
@@ -160,35 +163,83 @@ public static class RecipeDiscoveryTools
             }
 
             foodsMatched[name] = matches.Select(f => f.Name).ToList();
-            foodIds.AddRange(matches.Select(f => f.Id));
+            foreach (var (id, food) in matches)
+            {
+                mine.TryAdd(id, food);
+            }
         }
 
-        if (foodIds.Count == 0)
+        if (mine.Count == 0)
         {
             throw new MealieApiException("None of those foods are in Mealie, so nothing can be matched.");
         }
 
+        // Mealie only compares ingredient lines linked to a food and skips the rest, so its counts can be too low:
+        // it is asked for extra candidates with room to spare, and their unlinked lines are counted here.
         // Tools rarely get tracked in Mealie, so they don't limit suggestions; missing ones are reported instead.
         var allowedMissing = Math.Clamp(maxMissingFoods, 0, 20);
-        var items = await mealie.SuggestRecipesAsync(
-            foodIds.Distinct().ToList(), [], Math.Clamp(limit, 1, 30), allowedMissing,
-            maxMissingTools: 20, includeOnHand: true, ct);
+        var wanted = Math.Clamp(limit, 1, 30);
+        var candidates = (await mealie.SuggestRecipesAsync(
+                mine.Keys.ToList(), [], Math.Min(wanted * 3, 60), allowedMissing + 10,
+                maxMissingTools: 20, includeOnHand: true, ct))
+            .OfType<JsonObject>()
+            .Where(item => Str(item["recipe"], "slug") is not null)
+            .ToList();
+        var recipes = await GetRecipesAsync(mealie, candidates.Select(item => Str(item["recipe"], "slug")!), ct);
+        var lines = await ReadUnlinkedLinesAsync(mealie, recipes.Values.SelectMany(UnlinkedLines), mine, names, ct);
 
+        var suggestions = candidates
+            .Select((item, order) =>
+            {
+                var recipe = recipes[Str(item["recipe"], "slug")!];
+                var uses = new List<string>();
+                foreach (var food in LinkedFoods(recipe).Where(f => mine.ContainsKey(f.Id)))
+                {
+                    AddOnce(uses, food.Name);
+                }
+
+                var missing = Names(item["missingFoods"]);
+                var unlinked = UnlinkedLines(recipe).ToList();
+                foreach (var line in unlinked.Select(text => lines[text]))
+                {
+                    switch (line.Kind)
+                    {
+                        case LineKind.Uses:
+                            AddOnce(uses, line.Name);
+                            break;
+                        case LineKind.Missing:
+                            AddOnce(missing, line.Name);
+                            break;
+                    }
+                }
+
+                return (item, order, uses, missing, readAsText: unlinked.Count > 0);
+            })
+            .Where(s => s.missing.Count <= allowedMissing)
+            .OrderBy(s => s.missing.Count).ThenByDescending(s => s.uses.Count).ThenBy(s => s.order)
+            .Take(wanted)
+            .ToList();
+
+        var readAsText = suggestions.Where(s => s.readAsText).Select(s => Str(s.item["recipe"], "name")).OfType<string>().ToList();
         return ToJson(new
         {
-            note = items.Count > 0 ? null : NothingSuggested(allowedMissing),
-            suggestions = items.OfType<JsonObject>().Select(item => new
+            note = suggestions.Count == 0 ? NothingSuggested(allowedMissing)
+                : readAsText.Count > 0 ? "Some ingredient lines aren't linked to a food in Mealie, so they were read from " +
+                                         $"their text ({string.Join(", ", readAsText)}); parse_recipe_ingredients links them."
+                : null,
+            suggestions = suggestions.Select(s => new
             {
-                slug = Str(item["recipe"], "slug"),
-                name = Str(item["recipe"], "name"),
+                slug = Str(s.item["recipe"], "slug"),
+                name = Str(s.item["recipe"], "name"),
                 totalTime = RecipeTimes.Display(
-                    item["recipe"]?["totalTimeSeconds"] is JsonValue secs && secs.TryGetValue<int>(out var s) ? s : null,
-                    Str(item["recipe"], "totalTime")),
-                missingFoods = Names(item["missingFoods"]),
-                substitutions = item["substitutedFoods"]?.AsArray().OfType<JsonObject>()
-                    .Select(s => $"{Str(s["substituteFood"], "name")} for {Str(s["food"], "name")}").ToList() is { Count: > 0 } subs
+                    s.item["recipe"]?["totalTimeSeconds"] is JsonValue secs && secs.TryGetValue<int>(out var seconds) ? seconds : null,
+                    Str(s.item["recipe"], "totalTime")),
+                uses = s.uses.Count > 0 ? s.uses : null,
+                missingFoods = s.missing,
+                substitutions = s.item["substitutedFoods"]?.AsArray().OfType<JsonObject>()
+                    .Select(sub => $"{Str(sub["substituteFood"], "name")} for {Str(sub["food"], "name")}").ToList() is { Count: > 0 } subs
                     ? subs : null,
-                missingTools = Names(item["missingTools"]) is { Count: > 0 } toolsNeeded ? toolsNeeded : null,
+                missingTools = Names(s.item["missingTools"]) is { Count: > 0 } toolsNeeded ? toolsNeeded : null,
             }),
             foodsMatched,
             notInMealie = notInMealie.Count > 0 ? notInMealie : null,
@@ -196,8 +247,8 @@ public static class RecipeDiscoveryTools
     });
 
     /// <summary>
-    /// Why suggest_recipes came back empty. Real recipes list staples (salt, oil, spices) that Mealie counts as
-    /// missing unless they're marked on hand, so a small limit often finds nothing.
+    /// Why suggest_recipes came back empty. Real recipes list staples (salt, oil, spices) that count as missing unless
+    /// they're marked on hand, so a small limit often finds nothing.
     /// </summary>
     internal static string NothingSuggested(int allowedMissing)
     {
@@ -205,9 +256,149 @@ public static class RecipeDiscoveryTools
             ? "No recipe can be made with just these foods."
             : $"No recipe is missing {allowedMissing} or fewer foods.";
         return allowedMissing < 20
-            ? $"{none} Mealie counts staples like salt, oil and spices as missing unless they're marked on hand in " +
-              "Mealie, so try a higher maxMissingFoods (up to 20)."
-            : $"{none} Only parsed ingredients are compared; see parse_recipe_ingredients.";
+            ? $"{none} Staples like salt, oil and spices count as missing unless they're marked on hand in Mealie " +
+              "(set_food_on_hand), so try a higher maxMissingFoods (up to 20)."
+            : $"{none} A recipe needs at least one ingredient linked to a food to be suggested; see parse_recipe_ingredients.";
+    }
+
+    /// <summary>
+    /// Words that, after a food's name, make something made from that food rather than a kind of it: having chicken,
+    /// onions or rice doesn't mean having chicken broth, onion powder or rice vinegar.
+    /// </summary>
+    private static readonly string[] MadeFromWords =
+    [
+        "base", "bouillon", "bread", "broth", "butter", "cake", "cheese", "chip", "cracker", "cream", "dressing",
+        "extract", "flake", "flour", "glaze", "gravy", "jam", "jelly", "jerky", "ketchup", "meal", "milk", "mix",
+        "noodle", "nugget", "oil", "paper", "paste", "pasta", "pie", "powder", "puree", "salt", "sauce", "sausage",
+        "seasoning", "seed", "soup", "spice", "spread", "starch", "stock", "syrup", "vinegar", "water", "wine",
+    ];
+
+    /// <summary>
+    /// Whether <paramref name="foodName"/> is made from <paramref name="query"/> rather than a kind of it: a word like
+    /// "broth" or "powder" comes after the query's last word ("chicken broth", "red pepper flakes") or before an "of"
+    /// leading to it ("cream of chicken"), while "chicken breast", "red onion" and "leg of lamb" are kinds of chicken,
+    /// onion and lamb.
+    /// </summary>
+    internal static bool IsMadeFrom(string foodName, string query)
+    {
+        var have = Words(foodName);
+        var wanted = Words(query);
+        var first = have.FindIndex(IsQueryWord);
+        if (first < 0)
+        {
+            return false;
+        }
+
+        var of = have.LastIndexOf("of", first);
+        return have.Skip(have.FindLastIndex(IsQueryWord) + 1).Any(IsMadeFromWord)
+               || (of > 0 && have.Take(of).Any(IsMadeFromWord));
+
+        bool IsQueryWord(string word) => wanted.Any(w => IngredientParsing.SameFood(word, w));
+        static bool IsMadeFromWord(string word) => MadeFromWords.Any(m => IngredientParsing.SameFood(word, m));
+    }
+
+    private enum LineKind
+    {
+        /// <summary>The line is one of the foods at hand.</summary>
+        Uses,
+        /// <summary>The line's food is marked on hand in Mealie.</summary>
+        OnHand,
+        Missing,
+    }
+
+    private sealed record Line(LineKind Kind, string Name);
+
+    /// <summary>
+    /// What each ingredient line without a food means for the foods at hand. Mealie's parser, which saves nothing,
+    /// finds each line's food: one of the foods at hand is used, a food on hand is covered, and anything else is
+    /// missing. If the parser fails, each line's text is compared with the foods at hand instead.
+    /// </summary>
+    private static async Task<Dictionary<string, Line>> ReadUnlinkedLinesAsync(
+        MealieClient mealie, IEnumerable<string> lines, IReadOnlyDictionary<string, string> mine,
+        IReadOnlyList<string> names, CancellationToken ct)
+    {
+        var texts = lines.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var result = new Dictionary<string, Line>(StringComparer.OrdinalIgnoreCase);
+        if (texts.Count == 0)
+        {
+            return result;
+        }
+
+        JsonArray? parsed = null;
+        string? household = null;
+        try
+        {
+            parsed = await mealie.ParseIngredientsAsync(texts.Select(IngredientParsing.WithoutPrices).ToList(), ct);
+            household = await mealie.GetHouseholdSlugAsync(ct);
+        }
+        catch (MealieApiException)
+        {
+            // Compare the text instead.
+        }
+
+        for (var i = 0; i < texts.Count; i++)
+        {
+            var parse = parsed is not null && i < parsed.Count ? parsed[i] as JsonObject : null;
+            var confident = parse?["confidence"]?["average"]?.GetValue<double>() >= IngredientParsing.MinimumConfidence;
+            var food = confident ? parse!["ingredient"]?["food"] as JsonObject : null;
+            var foodName = Str(food, "name");
+            var said = foodName ?? texts[i];
+            result[texts[i]] =
+                Str(food, "id") is { } id && mine.TryGetValue(id, out var myFood) ? new Line(LineKind.Uses, myFood)
+                : names.FirstOrDefault(n => ContainsWords(said, n) && !IsMadeFrom(said, n)) is { } name
+                    ? new Line(LineKind.Uses, foodName ?? name)
+                : household is not null && food?["householdsWithIngredientFood"] is JsonArray households
+                                        && households.Any(h => h?.GetValue<string>() == household)
+                    ? new Line(LineKind.OnHand, said)
+                : new Line(LineKind.Missing, foodName ?? Truncate(texts[i], 60)!);
+        }
+
+        return result;
+    }
+
+    /// <summary>Ingredient lines with no food, which Mealie's suggestions skip, leaving out section headings and sub-recipes.</summary>
+    private static IEnumerable<string> UnlinkedLines(JsonObject recipe) =>
+        (recipe["recipeIngredient"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Where(ing => Str(ing["food"], "id") is null && ing["referencedRecipe"] is not JsonObject)
+            .Select(ing => new[] { "originalText", "note", "display" }
+                .Select(key => Str(ing, key)?.Trim()).FirstOrDefault(text => !string.IsNullOrEmpty(text)))
+            .OfType<string>()
+            .Where(text => !text.EndsWith(':') && !RecipeTools.IsPlaceholder(text));
+
+    private static IEnumerable<(string Id, string Name)> LinkedFoods(JsonObject recipe) =>
+        (recipe["recipeIngredient"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Select(ing => (Id: Str(ing["food"], "id"), Name: Str(ing["food"], "name")))
+            .Where(f => f.Id is not null && f.Name is not null)
+            .Select(f => (f.Id!, f.Name!));
+
+    /// <summary>The recipes' full JSON by slug, fetched a few at a time.</summary>
+    private static async Task<Dictionary<string, JsonObject>> GetRecipesAsync(
+        MealieClient mealie, IEnumerable<string> slugs, CancellationToken ct)
+    {
+        using var gate = new SemaphoreSlim(4);
+        var recipes = await Task.WhenAll(slugs.Distinct().Select(async slug =>
+        {
+            await gate.WaitAsync(ct);
+            try
+            {
+                return (Slug: slug, Recipe: await mealie.GetRecipeJsonAsync(slug, ct));
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }));
+        return recipes.ToDictionary(r => r.Slug, r => r.Recipe);
+    }
+
+    private static void AddOnce(List<string> names, string name)
+    {
+        if (!names.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            names.Add(name);
+        }
     }
 
     /// <summary>

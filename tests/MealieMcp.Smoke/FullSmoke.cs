@@ -17,6 +17,7 @@ internal static class FullSmoke
     public static readonly string[] ExpectedTools =
     [
         "search_recipes", "get_recipe", "import_recipe_from_url", "parse_recipe_ingredients", "set_food_section",
+        "set_food_on_hand",
         "list_shopping_lists", "create_shopping_list", "rename_shopping_list", "get_shopping_list",
         "add_shopping_list_items", "update_shopping_list_items", "add_recipe_to_shopping_list",
         "set_shopping_list_items_checked", "set_shopping_list_items_skipped",
@@ -145,12 +146,50 @@ internal static class FullSmoke
             await s.CallExpectingError("find_recipes", new() { ["maxTotalMinutes"] = 60 }, "v3.29.0");
         }
 
+        // ---- Suggestions and foods on hand (an earlier run that stopped halfway may have left foods on hand)
+        await s.Call("set_food_on_hand", new() { ["foods"] = new[] { food, "salt" }, ["onHand"] = false });
         var onHand = foods.Where(f => !f.Equals(food, StringComparison.OrdinalIgnoreCase)).ToArray();
         var suggested = await s.Call("suggest_recipes", new() { ["foods"] = onHand, ["maxMissingFoods"] = 1, ["limit"] = 30 });
-        var chili = suggested?.GetProperty("suggestions").EnumerateArray()
-            .FirstOrDefault(x => x.Str("name")?.StartsWith("MCP Smoke Chili", StringComparison.Ordinal) == true);
+        var chili = SmokeChili(suggested);
         s.Check(chili?.Strings("missingFoods") is [var missing] && missing.Equals(food, StringComparison.OrdinalIgnoreCase),
             $"suggest_recipes suggests a smoke chili that only lacks {food}");
+        s.Check(chili?.Strings("uses").Count == onHand.Length, $"suggest_recipes says the chili uses {string.Join(", ", onHand)}");
+
+        var marked = await s.Call("set_food_on_hand", new() { ["foods"] = new[] { food, "no-such-food-xyz" } });
+        s.Check(marked?.Strings("changed") is [var markedFood] && markedFood.Equals(food, StringComparison.OrdinalIgnoreCase)
+                && marked?.Len("notFound") == 1, $"set_food_on_hand marks {food} on hand and reports the unknown food");
+        var listed = await s.Call("set_food_on_hand");
+        s.Check(listed?.Strings("onHand").Contains(food, StringComparer.OrdinalIgnoreCase) == true, $"set_food_on_hand lists {food}");
+        var cookable = await s.Call("suggest_recipes", new() { ["foods"] = onHand, ["maxMissingFoods"] = 0, ["limit"] = 30 });
+        s.Check(SmokeChili(cookable)?.Len("missingFoods") == 0, $"suggest_recipes counts {food} as on hand");
+        var notOnHand = await s.Call("set_food_on_hand", new() { ["foods"] = new[] { food }, ["onHand"] = false });
+        s.Check(notOnHand?.Strings("changed") is [_], $"set_food_on_hand clears {food}");
+
+        var spices = await s.Call("set_food_on_hand", new() { ["section"] = "Spices" });
+        var spiceCount = spices?.Len("changed") ?? 0;
+        s.Check(spiceCount > 10, $"set_food_on_hand marks the Spices section on hand ({spiceCount} foods)");
+        var allSpices = await s.Call("set_food_on_hand");
+        s.Check(allSpices?.Len("onHand") == spiceCount, "set_food_on_hand lists them");
+        var unspiced = await s.Call("set_food_on_hand", new() { ["section"] = "Spices", ["onHand"] = false });
+        s.Check(unspiced?.Len("changed") == spiceCount, "set_food_on_hand clears the Spices section");
+
+        // A recipe with lines Mealie's suggestions don't compare: they aren't linked to a food.
+        var unlinkedName = "MCP Smoke Unlinked " + Guid.NewGuid().ToString("N")[..6];
+        await api.CreateRecipeWithFoodAsync(unlinkedName, "ground beef", "1 cup shredded cheddar", "salt to taste");
+        List<string> Lacking(JsonElement? result) => result?.GetProperty("suggestions").EnumerateArray()
+            .FirstOrDefault(x => x.Str("name") == unlinkedName).Strings("missingFoods") ?? [];
+        var beef = new Dictionary<string, object?> { ["foods"] = new[] { "ground beef" }, ["maxMissingFoods"] = 5, ["limit"] = 30 };
+        var withText = await s.Call("suggest_recipes", beef);
+        var lacking = Lacking(withText);
+        s.Check(lacking is [var cheese, var salt] && cheese.Contains("cheddar", StringComparison.OrdinalIgnoreCase)
+                && salt.Contains("salt", StringComparison.OrdinalIgnoreCase),
+            $"suggest_recipes counts unlinked lines as missing ({string.Join(", ", lacking)})");
+        s.Check(withText?.Str("note")?.Contains(unlinkedName) == true, "suggest_recipes says which recipes it read as text");
+        await s.Call("set_food_on_hand", new() { ["foods"] = new[] { "salt" } });
+        lacking = Lacking(await s.Call("suggest_recipes", beef));
+        s.Check(lacking is [var onlyCheese] && onlyCheese.Contains("cheddar", StringComparison.OrdinalIgnoreCase),
+            $"suggest_recipes reads an unlinked \"salt to taste\" as on hand ({string.Join(", ", lacking)})");
+        await s.Call("set_food_on_hand", new() { ["foods"] = new[] { "salt" }, ["onHand"] = false });
 
         // ---- Shopping lists
         await s.Call("list_shopping_lists");
@@ -466,6 +505,10 @@ internal static class FullSmoke
     private static List<int> Ids(JsonElement? plan) =>
         plan?.EnumerateArray().Select(e => e.GetProperty("id").GetInt32()).ToList() ?? [];
 
+    private static JsonElement? SmokeChili(JsonElement? suggested) =>
+        suggested?.GetProperty("suggestions").EnumerateArray()
+            .FirstOrDefault(x => x.Str("name")?.StartsWith("MCP Smoke Chili", StringComparison.Ordinal) == true);
+
     /// <summary>Direct API calls that set up data the MCP tools can't create (or can't create on every version).</summary>
     private sealed class Fixtures : IDisposable
     {
@@ -514,6 +557,30 @@ internal static class FullSmoke
 
             (await _http.PatchAsJsonAsync($"api/recipes/{slug}", body)).EnsureSuccessStatusCode();
             return slug;
+        }
+
+        /// <summary>A recipe whose first ingredient is linked to a seeded food and whose other lines are free text.</summary>
+        public async Task CreateRecipeWithFoodAsync(string name, string foodName, params string[] lines)
+        {
+            var created = await _http.PostAsJsonAsync("api/recipes", new { name });
+            created.EnsureSuccessStatusCode();
+            var slug = (await created.Content.ReadFromJsonAsync<string>())!;
+            var foods = await _http.GetFromJsonAsync<JsonObject>($"api/foods?search={Uri.EscapeDataString(foodName)}&perPage=50");
+            var food = foods!["items"]!.AsArray().OfType<JsonObject>()
+                .First(f => string.Equals(f["name"]?.GetValue<string>(), foodName, StringComparison.OrdinalIgnoreCase));
+            var ingredients = new JsonArray(new JsonObject
+            {
+                ["quantity"] = 1,
+                ["food"] = new JsonObject { ["id"] = food["id"]!.GetValue<string>(), ["name"] = food["name"]!.GetValue<string>() },
+                ["note"] = "",
+            });
+            foreach (var line in lines)
+            {
+                ingredients.Add(new JsonObject { ["note"] = line, ["quantity"] = 0, ["originalText"] = line });
+            }
+
+            (await _http.PatchAsJsonAsync($"api/recipes/{slug}", new JsonObject { ["recipeIngredient"] = ingredients }))
+                .EnsureSuccessStatusCode();
         }
 
         public async Task<int> CreateWeekEntryAsync(DateOnly start, string title)
