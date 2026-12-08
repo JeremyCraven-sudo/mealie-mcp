@@ -9,9 +9,24 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
   (`performTime`), week meal plan entries, and meal plan order. Added the `--full` smoke mode and `scripts/` to run a
   throwaway Mealie in WSL ([docs/UPGRADING.md](docs/UPGRADING.md)). The upgrade migrations ran cleanly on a local
   copy of the Pi's 2026-12-07 backup (since deleted).
-- Homelab PR #1 (branch `mealie-v3.32`, open): pins `pi4/mealie/compose.yaml` to v3.32.0 and adds the upgrade and
-  rollback runbook `pi4/mealie/UPGRADING.md`. **Merge it only once the Pi is upgraded, and upgrade the Pi only after
-  the user's go-ahead in chat.**
+- Homelab PR #1: pins `pi4/mealie/compose.yaml` to v3.32.0 and adds the upgrade and rollback runbook
+  `pi4/mealie/UPGRADING.md`. Rebase-merged as 851d44c after the upgrade below, so the repo matches the Pi.
+- **The Pi runs Mealie v3.32.0** (2026-12-08, with the user's go-ahead), following that runbook:
+  - Backup `pi4-2026-12-08_1136.tar.gz` (homelab MCP `start_backup`), copied to the PC by the "Pull Pi4 backups"
+    task. Its database passed `integrity_check`: 19 recipes, 51 meal plan entries, 7 lists, 255 items, 2 users.
+  - The image was pulled while Mealie ran; `docker compose up -d --wait` had it healthy in 40 seconds.
+  - 14 migrations, no errors: 40 recipe times converted, 2 empty ones cleared, no cook times to move. Same row
+    counts afterwards, `integrity_check` ok. Memory: 332 MiB after start, 457 MiB after a PDF export (limit 1000M).
+  - Rollback is in the runbook; it needs that backup and loses changes made since.
+- **Claude Desktop's build is republished from `main`**, without quitting Desktop: only `MealieMcp.exe`, `.dll` and
+  `.pdb` differed from the old build (the other 35 files are identical), and Windows lets you rename a running exe
+  but not overwrite it. The old three are in `publish/previous-2026-10-17/`. Desktop starts the new build on its
+  next restart; until then it runs the old one, which works on v3.32.0 but shows no recipe times.
+- Live checks with the new build (read-only, from the user's terminal): the smoke test passes (24 tools);
+  `get_recipe` shows times again; `find_recipes` (45 minutes or less, quickest first) found 6; `export_recipe_pdf`
+  saved a 129 KB PDF in about 3 seconds. `suggest_recipes` works, but at its default of 2 missing foods it found
+  nothing: Mealie counts staples like salt and oil as missing unless they're marked on hand, and the closest recipe
+  for "chicken, rice, onion, garlic" missed 4.
 - New tools (PR #3): the user picked all four proposals plus "any other cool ones".
   - `find_recipes`: tags, categories, tools, foods used or avoided, total time, rating, favorites, not made lately.
   - `suggest_recipes`: what to make with the foods at hand (`/api/recipes/suggestions`).
@@ -27,11 +42,12 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 
 ## Left to do
 
-1. With the user's go-ahead only: upgrade the Pi with the homelab runbook, republish `publish/MealieMcp.exe` from
-   `main` (quit Claude Desktop first), check the tools against the real data, then merge homelab PR #1.
-   Republishing is also safe before the upgrade: on v3.28 the new tools do what that version allows and say
-   what needs a newer one.
-2. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
+1. The user: quit Claude Desktop fully (tray icon too) and reopen it, so it starts the new build, then ask it for a
+   recipe and this week's meal plan. Once that works, `publish/previous-2026-10-17/` can go (to roll back before
+   then, move its three files back into `publish/` while Desktop is quit).
+2. `suggest_recipes`: proposed to the user, not built. Raise the default `maxMissingFoods` from 2 to 5, Mealie's own
+   default, and when nothing matches, say that staples count unless marked on hand and suggest a higher limit.
+3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
    plan iCal feed (only reachable on the tailnet).
 
 ## Resuming the test setup
@@ -46,6 +62,10 @@ docs/UPGRADING.md). Delete `/root/mealie-smoke` when it's no longer needed (abou
 Gotchas:
 
 - Publish test builds outside `publish/`, because Claude Desktop runs `publish/MealieMcp.exe`.
+- To republish while Desktop runs, publish elsewhere, compare with `publish/`, move the changed files out of
+  `publish/` (renaming a running exe or DLL works, overwriting it doesn't), then copy the new ones in. Only do this
+  when the dependency DLLs are identical; otherwise the running server could load a mismatched one. Otherwise quit
+  Desktop and `dotnet publish src/MealieMcp -c Release -o publish`.
 - From Git Bash, use `wsl.exe -d Ubuntu --exec bash -c '...'`, not `wsl.exe -- ...`, which re-expands `$VARS`.
 - Keep `/mnt/c/...` and `/root/...` paths inside that quoted string, or set `MSYS_NO_PATHCONV=1`: Git Bash rewrites
   bare path arguments.
