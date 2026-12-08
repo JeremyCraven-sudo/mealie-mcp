@@ -92,6 +92,11 @@ public sealed class MealieClient
         (await GetAsync<JsonObject>("api/users/self", ct))["id"]?.GetValue<string>()
         ?? throw new MealieApiException("Mealie didn't return the current user's ID.");
 
+    /// <summary>The slug of the token user's household. Foods are on hand per household, listed by slug.</summary>
+    public async Task<string> GetHouseholdSlugAsync(CancellationToken ct) =>
+        (await GetAsync<JsonObject>("api/users/self", ct))["householdSlug"]?.GetValue<string>()
+        ?? throw new MealieApiException("Mealie didn't return the current user's household.");
+
     /// <summary>
     /// Recipes that can be made from the given foods and tools (plus whatever Mealie marks as on hand), each with
     /// the foods and tools it still needs. Raw JSON: items of { recipe, missingFoods, substitutedFoods, missingTools }.
@@ -185,6 +190,14 @@ public sealed class MealieClient
         return page["items"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
     }
 
+    /// <summary>Every food matching a Mealie query filter, by name, e.g. the ones in a store section.</summary>
+    public async Task<IReadOnlyList<JsonObject>> GetFoodsAsync(string queryFilter, CancellationToken ct)
+    {
+        var page = await GetAsync<JsonObject>("api/foods?page=1&perPage=-1&orderBy=name&orderDirection=asc&queryFilter=" +
+                                              Uri.EscapeDataString(queryFilter), ct);
+        return page["items"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
+    }
+
     public async Task<IReadOnlyList<Label>> GetLabelsAsync(CancellationToken ct) =>
         (await GetAsync<Page<Label>>("api/groups/labels?page=1&perPage=200&orderBy=name", ct)).Items;
 
@@ -196,6 +209,36 @@ public sealed class MealieClient
         food["labelId"] = labelId;
         food.Remove("label");
         using var _ = await SendAsync(HttpMethod.Put, path, food, ct);
+    }
+
+    /// <summary>
+    /// Marks a food on hand for a household, or clears it, round-tripping the rest of the food unchanged.
+    /// </summary>
+    /// <returns>False when the food was already that way, in which case nothing is sent.</returns>
+    public async Task<bool> SetFoodOnHandAsync(string foodId, string householdSlug, bool onHand, CancellationToken ct)
+    {
+        var path = "api/foods/" + Uri.EscapeDataString(foodId);
+        var food = await GetAsync<JsonObject>(path, ct);
+        var households = (food["householdsWithIngredientFood"] as JsonArray ?? [])
+            .Select(h => h?.GetValue<string>()).OfType<string>().ToList();
+        if (households.Contains(householdSlug) == onHand)
+        {
+            return false;
+        }
+
+        if (onHand)
+        {
+            households.Add(householdSlug);
+        }
+        else
+        {
+            households.Remove(householdSlug);
+        }
+
+        food["householdsWithIngredientFood"] = new JsonArray(households.Select(h => (JsonNode?)h).ToArray());
+        food.Remove("label");
+        using var _ = await SendAsync(HttpMethod.Put, path, food, ct);
+        return true;
     }
 
     public async Task<JsonObject> CreateFoodAsync(string name, CancellationToken ct)

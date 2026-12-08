@@ -29,6 +29,10 @@ public class RecipeDiscoveryToolsTests
             "/api/foods" => """{"items":[]}""",
             "/api/users/self" => """{"id":"u1","username":"me"}""",
             "/api/recipes" => Recipes,
+            "/api/recipes/chili" => """
+                {"slug":"chili","name":"Chili","recipeIngredient":[
+                  {"food":{"id":"f1","name":"chicken breast"}},{"food":{"id":"f5","name":"onion"}}]}
+                """,
             "/api/recipes/suggestions" => """
                 {"items":[{"recipe":{"slug":"chili","name":"Chili","totalTimeSeconds":4200},
                   "missingFoods":[{"id":"f5","name":"onion"}],
@@ -141,24 +145,161 @@ public class RecipeDiscoveryToolsTests
 
         var json = JsonNode.Parse(await RecipeDiscoveryTools.SuggestRecipes(client, ["chicken", "durian"]))!;
 
+        // Chicken broth is made from chicken, not a kind of it, so having chicken doesn't cover it.
         var query = Uri.UnescapeDataString(handler.Requests.Single(r => r.PathAndQuery.StartsWith("/api/recipes/suggestions")).PathAndQuery);
-        Assert.Contains("foods=f1&foods=f2", query);
-        Assert.Contains("maxMissingFoods=5", query);
+        Assert.Contains("foods=f1", query);
+        Assert.DoesNotContain("foods=f2", query);
+        Assert.Contains("limit=30&maxMissingFoods=15&", query);
+        Assert.Equal(["chicken breast"], Strings(json["foodsMatched"]!["chicken"]));
         Assert.Null(json["note"]);
+        Assert.DoesNotContain(handler.Requests, r => r.PathAndQuery.StartsWith("/api/parser"));
 
         var suggestion = Assert.Single(json["suggestions"]!.AsArray())!;
         Assert.Equal("chili", suggestion["slug"]!.GetValue<string>());
         Assert.Equal("1 hour 10 minutes", suggestion["totalTime"]!.GetValue<string>());
-        Assert.Equal(["onion"], suggestion["missingFoods"]!.AsArray().Select(n => n!.GetValue<string>()));
-        Assert.Equal(["margarine for butter"], suggestion["substitutions"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(["chicken breast"], Strings(suggestion["uses"]));
+        Assert.Equal(["onion"], Strings(suggestion["missingFoods"]));
+        Assert.Equal(["margarine for butter"], Strings(suggestion["substitutions"]));
         Assert.Null(suggestion["missingTools"]);
-        Assert.Equal(["durian"], json["notInMealie"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(["durian"], Strings(json["notInMealie"]));
+    }
+
+    /// <summary>
+    /// Mealie's own count skips ingredient lines that aren't linked to a food, which is how "Ribs and Mac" came up
+    /// for chicken, rice and garlic: Mealie only saw its garlic and pepper (on hand), not the ribs, pasta or cheese.
+    /// </summary>
+    private static (MealieClient Client, FakeHttpHandler Handler) UnlinkedServer(bool parserWorks = true) =>
+        TestMealie.Routed(req => req.Path() switch
+        {
+            "/api/foods" when req.Query().Contains("search=chicken") =>
+                """{"items":[{"id":"f1","name":"chicken breast"},{"id":"f2","name":"chicken broth"}]}""",
+            "/api/foods" when req.Query().Contains("search=rice") =>
+                """{"items":[{"id":"f4","name":"rice"},{"id":"f6","name":"rice vinegar"}]}""",
+            "/api/foods" when req.Query().Contains("search=garlic") =>
+                """{"items":[{"id":"f7","name":"garlic"},{"id":"f8","name":"garlic powder"}]}""",
+            "/api/recipes/suggestions" => """
+                {"items":[
+                  {"recipe":{"slug":"ribs","name":"Ribs and Mac"},"missingFoods":[],"missingTools":[]},
+                  {"recipe":{"slug":"pilaf","name":"Chicken Pilaf"},"missingFoods":[{"id":"f2","name":"chicken broth"}],"missingTools":[]}]}
+                """,
+            "/api/recipes/ribs" => """
+                {"slug":"ribs","name":"Ribs and Mac","recipeIngredient":[
+                  {"food":{"id":"f7","name":"garlic"}},
+                  {"food":{"id":"f9","name":"black pepper"}},
+                  {"note":"3 racks spareribs","originalText":"3 racks spareribs"},
+                  {"note":"16 ounces elbow macaroni"},
+                  {"note":"12 ounces sharp cheddar"},
+                  {"note":"Salt to taste"},
+                  {"note":"For the sauce:"}]}
+                """,
+            "/api/recipes/pilaf" => """
+                {"slug":"pilaf","name":"Chicken Pilaf","recipeIngredient":[
+                  {"food":{"id":"f1","name":"chicken breast"}},
+                  {"food":{"id":"f4","name":"rice"}},
+                  {"food":{"id":"f2","name":"chicken broth"}},
+                  {"note":"2 cloves garlic, minced"},
+                  {"note":"","display":""},
+                  {"title":"Garnish","note":"parsley"}]}
+                """,
+            "/api/parser/ingredients" when parserWorks => ParserAnswer(req),
+            "/api/users/self" => """{"id":"u1","householdSlug":"family"}""",
+            _ => null,
+        });
+
+    private static string ParserAnswer(HttpRequestMessage req)
+    {
+        var foods = new Dictionary<string, string>
+        {
+            ["3 racks spareribs"] = """{"id":null,"name":"spareribs"}""",
+            ["16 ounces elbow macaroni"] = """{"id":null,"name":"elbow macaroni"}""",
+            ["12 ounces sharp cheddar"] = """{"id":"f10","name":"cheddar","householdsWithIngredientFood":[]}""",
+            ["Salt to taste"] = """{"id":"f11","name":"salt","householdsWithIngredientFood":["family"]}""",
+            ["2 cloves garlic, minced"] = """{"id":"f7","name":"garlic","householdsWithIngredientFood":[]}""",
+            ["parsley"] = """{"id":null,"name":"parsley"}""",
+        };
+        var lines = JsonNode.Parse(req.Content!.ReadAsStringAsync().Result)!["ingredients"]!.AsArray();
+        return new JsonArray(lines.Select(l => l!.GetValue<string>()).Select(line => (JsonNode)new JsonObject
+        {
+            ["input"] = line,
+            ["confidence"] = new JsonObject { ["average"] = 0.9 },
+            ["ingredient"] = new JsonObject { ["food"] = JsonNode.Parse(foods[line]) },
+        }).ToArray()).ToJsonString();
+    }
+
+    [Fact]
+    public async Task SuggestRecipes_CountsLinesMealieCantCompare_AndShowsTheFoodsUsed()
+    {
+        var (client, handler) = UnlinkedServer();
+
+        var json = JsonNode.Parse(await RecipeDiscoveryTools.SuggestRecipes(client, ["chicken", "rice", "garlic"]))!;
+
+        var query = Uri.UnescapeDataString(handler.Requests.Single(r => r.PathAndQuery.StartsWith("/api/recipes/suggestions")).PathAndQuery);
+        Assert.EndsWith("&foods=f1&foods=f4&foods=f7", query);
+
+        // The headings and the empty line aren't sent to the parser, and each line is sent once.
+        var parsed = JsonNode.Parse(handler.Requests.Single(r => r.PathAndQuery == "/api/parser/ingredients").Body!)!;
+        Assert.Equal(6, parsed["ingredients"]!.AsArray().Count);
+
+        var suggestions = json["suggestions"]!.AsArray();
+        Assert.Equal(["pilaf", "ribs"], suggestions.Select(s => s!["slug"]!.GetValue<string>()));
+        Assert.Equal(["chicken breast", "rice", "garlic"], Strings(suggestions[0]!["uses"]));
+        Assert.Equal(["chicken broth", "parsley"], Strings(suggestions[0]!["missingFoods"]));
+        // Salt is on hand; the ribs, pasta and cheese are what Mealie missed.
+        Assert.Equal(["garlic"], Strings(suggestions[1]!["uses"]));
+        Assert.Equal(["spareribs", "elbow macaroni", "cheddar"], Strings(suggestions[1]!["missingFoods"]));
+        Assert.Contains("read from their text (Chicken Pilaf, Ribs and Mac)", json["note"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task SuggestRecipes_LeavesOutRecipesMissingTooMuch_OnceUnlinkedLinesCount()
+    {
+        var (client, _) = UnlinkedServer();
+
+        var json = JsonNode.Parse(await RecipeDiscoveryTools.SuggestRecipes(client, ["chicken", "rice", "garlic"], maxMissingFoods: 2))!;
+
+        Assert.Equal(["pilaf"], json["suggestions"]!.AsArray().Select(s => s!["slug"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task SuggestRecipes_WhenTheParserFails_ComparesTheLinesText()
+    {
+        var (client, _) = UnlinkedServer(parserWorks: false);
+
+        var json = JsonNode.Parse(await RecipeDiscoveryTools.SuggestRecipes(client, ["chicken", "rice", "garlic"], maxMissingFoods: 10))!;
+
+        var suggestions = json["suggestions"]!.AsArray();
+        var pilaf = suggestions.Single(s => s!["slug"]!.GetValue<string>() == "pilaf")!;
+        Assert.Equal(["chicken breast", "rice", "garlic"], Strings(pilaf["uses"]));
+        Assert.Equal(["chicken broth", "parsley"], Strings(pilaf["missingFoods"]));
+        var ribs = suggestions.Single(s => s!["slug"]!.GetValue<string>() == "ribs")!;
+        Assert.Equal(
+            ["3 racks spareribs", "16 ounces elbow macaroni", "12 ounces sharp cheddar", "Salt to taste"],
+            Strings(ribs["missingFoods"]));
     }
 
     [Theory]
-    [InlineData(3, 3, "No recipe is missing 3 or fewer foods.", true)]
-    [InlineData(0, 0, "No recipe can be made with just these foods.", true)]
-    [InlineData(25, 20, "No recipe is missing 20 or fewer foods.", false)]
+    [InlineData("chicken broth", "chicken", true)]
+    [InlineData("chicken breast", "chicken", false)]
+    [InlineData("boneless, skinless chicken breasts", "chicken", false)]
+    [InlineData("rotisserie chicken", "chicken", false)]
+    [InlineData("onion powder", "onions", true)]
+    [InlineData("green onion", "onion", false)]
+    [InlineData("rice wine vinegar", "rice", true)]
+    [InlineData("rice noodles", "rice", true)]
+    [InlineData("brown rice", "rice", false)]
+    [InlineData("red pepper flakes", "red pepper", true)]
+    [InlineData("chicken broth", "chicken broth", false)]
+    [InlineData("3 cloves garlic, minced", "garlic", false)]
+    public void IsMadeFrom_TellsThingsMadeFromAFoodFromKindsOfIt(string food, string query, bool expected) =>
+        Assert.Equal(expected, RecipeDiscoveryTools.IsMadeFrom(food, query));
+
+    private static List<string> Strings(JsonNode? array) => array!.AsArray().Select(n => n!.GetValue<string>()).ToList();
+
+    // Mealie is asked with 10 to spare: its count leaves out unlinked lines, which are counted afterwards.
+    [Theory]
+    [InlineData(3, 13, "No recipe is missing 3 or fewer foods.", true)]
+    [InlineData(0, 10, "No recipe can be made with just these foods.", true)]
+    [InlineData(25, 30, "No recipe is missing 20 or fewer foods.", false)]
     public async Task SuggestRecipes_WhenNothingMatches_SaysWhy(
         int maxMissingFoods, int sent, string expected, bool suggestsHigherLimit)
     {

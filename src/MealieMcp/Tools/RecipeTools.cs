@@ -182,6 +182,71 @@ public static class RecipeTools
         return ToJson(new { section = label.Name, updated, notFound });
     });
 
+    [McpServerTool(Name = "set_food_on_hand", Title = "Mark foods on hand", Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description("Marks foods the household always keeps, like salt and spices, as on hand, or clears them. " +
+                 "suggest_recipes doesn't count foods on hand as missing, and Mealie leaves them off a shopping list " +
+                 "when a whole recipe is added. Name the foods, or give a store section (e.g. \"Spices\") to change " +
+                 "every food in it. Call with neither to list the foods on hand.")]
+    public static Task<string> SetFoodOnHand(
+        MealieClient mealie,
+        [Description("Exact food names, e.g. [\"kosher salt\", \"cumin\"].")] string[]? foods = null,
+        [Description("Store section whose foods all change, e.g. \"Spices\".")] string? section = null,
+        [Description("True to mark the foods on hand, false to clear them.")] bool onHand = true,
+        CancellationToken ct = default) => Run(async () =>
+    {
+        var household = await mealie.GetHouseholdSlugAsync(ct);
+        var names = (foods ?? []).Select(f => f.Trim()).Where(f => f.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (names.Count == 0 && string.IsNullOrWhiteSpace(section))
+        {
+            var current = await mealie.GetFoodsAsync($"households_with_ingredient_food.slug = \"{household}\"", ct);
+            return ToJson(new { onHand = current.Select(f => f["name"]?.GetValue<string>()).OfType<string>() });
+        }
+
+        var targets = new List<(string Id, string Name)>();
+        if (!string.IsNullOrWhiteSpace(section))
+        {
+            var labels = await mealie.GetLabelsAsync(ct);
+            var label = labels.FirstOrDefault(l => string.Equals(l.Name, section.Trim(), StringComparison.OrdinalIgnoreCase))
+                        ?? throw new MealieApiException(
+                            $"No section named '{section}'. Available: {string.Join(", ", labels.Select(l => l.Name))}.");
+            targets.AddRange((await mealie.GetFoodsAsync($"label_id = \"{label.Id}\"", ct)).Select(IdAndName).OfType<(string, string)>());
+        }
+
+        var notFound = new List<string>();
+        foreach (var name in names)
+        {
+            var match = (await mealie.SearchFoodsAsync(name, ct))
+                .FirstOrDefault(f => IngredientParsing.SameFood(f["name"]?.GetValue<string>(), name));
+            if (match is not null && IdAndName(match) is { } food)
+            {
+                targets.Add(food);
+            }
+            else
+            {
+                notFound.Add(name);
+            }
+        }
+
+        var changed = new List<string>();
+        var unchanged = new List<string>();
+        foreach (var (id, name) in targets.DistinctBy(t => t.Id))
+        {
+            (await mealie.SetFoodOnHandAsync(id, household, onHand, ct) ? changed : unchanged).Add(name);
+        }
+
+        return ToJson(new
+        {
+            onHand,
+            changed,
+            unchanged = unchanged.Count > 0 ? unchanged : null,
+            notFound = notFound.Count > 0 ? notFound : null,
+        });
+
+        static (string Id, string Name)? IdAndName(System.Text.Json.Nodes.JsonObject f) =>
+            f["id"]?.GetValue<string>() is { } id && f["name"]?.GetValue<string>() is { } name ? (id, name) : null;
+    });
+
     // Mealie fills scrapes that found nothing with these placeholder lines.
     internal static bool IsPlaceholder(string? text) =>
         string.IsNullOrWhiteSpace(text) || text.StartsWith("Could not detect", StringComparison.OrdinalIgnoreCase);

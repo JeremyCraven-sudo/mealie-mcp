@@ -11,7 +11,11 @@ internal sealed class FakeHttpHandler(Func<HttpRequestMessage, (HttpStatusCode S
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
-        Requests.Add((request.Method, request.RequestUri!.PathAndQuery, body, request.Headers.Authorization?.ToString()));
+        lock (Requests)
+        {
+            // Some tools fetch several recipes at once.
+            Requests.Add((request.Method, request.RequestUri!.PathAndQuery, body, request.Headers.Authorization?.ToString()));
+        }
 
         var (status, responseBody) = respond(request);
         return new HttpResponseMessage(status)
