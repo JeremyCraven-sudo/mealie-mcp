@@ -102,16 +102,23 @@ public static class RecipeTools
     [McpServerTool(Name = "parse_recipe_ingredients", Title = "Parse recipe ingredients", Destructive = true, Idempotent = true, OpenWorld = false)]
     [Description("Turns a recipe's free-text ingredient lines into structured ingredients (quantity, unit, food) so " +
                  "shopping lists group items by store section and merge duplicates. Previews by default; pass " +
-                 "apply=true to save. Lines matching a known food are converted; confident new foods are created; " +
-                 "anything uncertain is left as text. The original line is always kept.")]
+                 "apply=true to save. Lines matching a known food are converted; confident new foods are created " +
+                 "unless createFoods=false; anything uncertain is left as text. The original line is always kept.")]
     public static Task<string> ParseRecipeIngredients(
         MealieClient mealie,
         [Description("Recipe slug from search_recipes.")] string slug,
         [Description("Save the result to the recipe. Leave false to preview first.")] bool apply = false,
+        [Description("Create foods Mealie doesn't have yet. Pass false to link only lines that match an existing " +
+                     "food and leave the rest as text, e.g. when the new foods are variants of existing ones " +
+                     "(\"ground cumin\" when Mealie has cumin).")] bool createFoods = true,
         CancellationToken ct = default) => Run(async () =>
     {
         var recipe = await mealie.GetRecipeJsonAsync(slug, ct);
         var plan = await IngredientParsing.PlanAsync(mealie, recipe, ct);
+        if (!createFoods)
+        {
+            plan = IngredientParsing.WithoutNewFoods(plan);
+        }
         var toChange = plan.Count(p => p.Outcome != ParseOutcome.KeptAsText);
 
         if (apply && toChange > 0)

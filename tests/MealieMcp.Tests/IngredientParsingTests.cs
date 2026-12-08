@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json.Nodes;
 using MealieMcp.Mealie;
+using MealieMcp.Tools;
 
 namespace MealieMcp.Tests;
 
@@ -106,6 +107,36 @@ public class IngredientParsingTests
     [InlineData("1 cup rice (1 cup = 185 g)", "1 cup rice (1 cup = 185 g)")]
     public void WithoutPrices_DropsPricesAndTheParenthesesLeftEmpty(string line, string expected) =>
         Assert.Equal(expected, IngredientParsing.WithoutPrices(line));
+
+    [Fact]
+    public async Task ParseTool_WithoutCreatingFoods_LinksOnlyKnownFoods()
+    {
+        var recipe = """
+            {"slug":"r","recipeIngredient":[
+              {"note":"1 cup onion, chopped","referenceId":"ref-1"},
+              {"note":"1 tsp ground cumin","referenceId":"ref-2"}
+            ]}
+            """;
+        var parsed = new JsonArray(Result("f1", "onion", 0.95), Result(null, "ground cumin", 0.95));
+        var (client, handler) = TestMealie.Routed(req => (req.Method.Method, req.Path()) switch
+        {
+            ("GET", "/api/recipes/r") => recipe,
+            ("POST", "/api/parser/ingredients") => parsed.ToJsonString(),
+            ("PATCH", "/api/recipes/r") => "{}",
+            _ => null,
+        });
+
+        var json = JsonNode.Parse(await RecipeTools.ParseRecipeIngredients(client, "r", apply: true, createFoods: false))!;
+
+        Assert.True(json["applied"]!.GetValue<bool>());
+        Assert.Equal(1, json["summary"]!["matched"]!.GetValue<int>());
+        Assert.Equal(0, json["summary"]!["newFoods"]!.GetValue<int>());
+        Assert.Equal(1, json["summary"]!["keptAsText"]!.GetValue<int>());
+        Assert.DoesNotContain(handler.Requests, r => r.PathAndQuery.StartsWith("/api/foods"));
+        var sent = JsonNode.Parse(handler.Requests.Single(r => r.Method == HttpMethod.Patch).Body!)!["recipeIngredient"]!.AsArray();
+        Assert.Equal("f1", sent[0]!["food"]!["id"]!.GetValue<string>());
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(recipe)!["recipeIngredient"]![1], sent[1]), "the new-food line changed");
+    }
 
     [Fact]
     public async Task Plan_SendsLinesWithoutPrices_AndKeepsTheOriginal()

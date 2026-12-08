@@ -47,7 +47,8 @@ text gets a `[skipped]` tag (or `[skipped: out of stock]`) so the list still rec
 is `remove_meal_plan_entry`, and it is annotated destructive so Claude asks before using it. Read tools are annotated
 read-only. The other write tools are non-destructive, except the three marked * above, which overwrite existing data.
 `parse_recipe_ingredients` keeps every original line in `originalText` and leaves anything it isn't confident about
-untouched.
+untouched. With `createFoods=false` it links only lines that match a food Mealie already has, instead of creating
+variants such as "ground cumin" next to "cumin".
 
 Foods on hand are Mealie's own setting, per household. `suggest_recipes` doesn't count them as missing, and Mealie
 leaves them off a shopping list when a whole recipe is added (`add_recipe_to_shopping_list`). Mealie's suggestions only

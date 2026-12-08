@@ -103,6 +103,13 @@ public static class IngredientParsing
     }
 
     /// <summary>
+    /// The plan with lines that would create a food left as text instead, so only lines matching a food Mealie
+    /// already has get linked. The parser often names a variant of an existing food ("ground cumin" for cumin).
+    /// </summary>
+    public static IReadOnlyList<ParsedLine> WithoutNewFoods(IReadOnlyList<ParsedLine> plan) =>
+        plan.Select(p => p.Outcome == ParseOutcome.NewFood ? p with { Outcome = ParseOutcome.KeptAsText } : p).ToList();
+
+    /// <summary>
     /// Writes the plan back to the recipe. Matched and new foods become structured ingredients; everything else is
     /// kept exactly as it was. The original line is always preserved in originalText.
     /// </summary>
