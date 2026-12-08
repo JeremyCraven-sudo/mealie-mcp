@@ -92,4 +92,32 @@ public class IngredientParsingTests
         Assert.Equal("ref-1", first["referenceId"]!.GetValue<string>());
         Assert.True(JsonNode.DeepEquals(recipe["recipeIngredient"]![1], sent[1]), "untouched line changed");
     }
+
+    // Lines from a site that prices every ingredient; the parser read the first two foods as "black pepper $0.08"
+    // and "garlic $0.12".
+    [Theory]
+    [InlineData("½ tsp black pepper (freshly cracked, (divided) $0.08)", "½ tsp black pepper (freshly cracked, (divided))")]
+    [InlineData("2 garlic cloves (minced, (1 Tbsp) $0.12)", "2 garlic cloves (minced, (1 Tbsp))")]
+    [InlineData("1/2 lb. ground beef ($1.99)", "1/2 lb. ground beef")]
+    [InlineData("1 15oz. can black beans ( $0.89)", "1 15oz. can black beans")]
+    [InlineData("2 Tbsp cooking oil (divided, $0.08)", "2 Tbsp cooking oil (divided)")]
+    [InlineData("1 cup shredded cheddar** ($0.75)", "1 cup shredded cheddar**")]
+    [InlineData("4 pork center-cut loin chops (boneless, $4.00*)", "4 pork center-cut loin chops (boneless)")]
+    [InlineData("1 cup rice (1 cup = 185 g)", "1 cup rice (1 cup = 185 g)")]
+    public void WithoutPrices_DropsPricesAndTheParenthesesLeftEmpty(string line, string expected) =>
+        Assert.Equal(expected, IngredientParsing.WithoutPrices(line));
+
+    [Fact]
+    public async Task Plan_SendsLinesWithoutPrices_AndKeepsTheOriginal()
+    {
+        var parsed = new JsonArray(Result("f1", "ground beef", 0.95));
+        var handler = new FakeHttpHandler(_ => (HttpStatusCode.OK, parsed.ToJsonString()));
+        var client = new MealieClient(new HttpClient(handler), new MealieOptions(new Uri("http://mealie.test/"), "t"));
+        var recipe = JsonNode.Parse("""{"recipeIngredient":[{"note":"1/2 lb. ground beef ($1.99)"}]}""")!.AsObject();
+
+        var plan = await IngredientParsing.PlanAsync(client, recipe, CancellationToken.None);
+
+        Assert.Equal("1/2 lb. ground beef", JsonNode.Parse(handler.Requests.Single().Body!)!["ingredients"]![0]!.GetValue<string>());
+        Assert.Equal("1/2 lb. ground beef ($1.99)", Assert.Single(plan).Original);
+    }
 }

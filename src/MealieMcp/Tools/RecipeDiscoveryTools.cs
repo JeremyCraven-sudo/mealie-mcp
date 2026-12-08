@@ -328,7 +328,7 @@ public static class RecipeDiscoveryTools
         string? household = null;
         try
         {
-            parsed = await mealie.ParseIngredientsAsync(texts, ct);
+            parsed = await mealie.ParseIngredientsAsync(texts.Select(IngredientParsing.WithoutPrices).ToList(), ct);
             household = await mealie.GetHouseholdSlugAsync(ct);
         }
         catch (MealieApiException)

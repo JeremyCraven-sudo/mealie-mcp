@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace MealieMcp.Mealie;
 
@@ -62,7 +63,7 @@ public static class IngredientParsing
 
         if (toParse.Count > 0)
         {
-            var results = await mealie.ParseIngredientsAsync(toParse.Select(p => p.Text).ToList(), ct);
+            var results = await mealie.ParseIngredientsAsync(toParse.Select(p => WithoutPrices(p.Text)).ToList(), ct);
             for (var k = 0; k < toParse.Count; k++)
             {
                 plan[toParse[k].Index] = Classify(toParse[k].Index, toParse[k].Text, results[k]!.AsObject());
@@ -157,6 +158,25 @@ public static class IngredientParsing
 
         await mealie.UpdateRecipeIngredientsAsync(slug, updated, ct);
         return updated;
+    }
+
+    /// <summary>
+    /// The line without prices such as "($0.08)", which some recipe sites add to every ingredient. Left in, the
+    /// parser can take the price for part of the food's name ("black pepper $0.08").
+    /// </summary>
+    public static string WithoutPrices(string line)
+    {
+        var text = Regex.Replace(line, @"\s*\$\s?\d+(?:[.,]\d+)?\**", "");
+        text = Regex.Replace(text, @"[,;]\s*\)", ")");
+        string before;
+        do
+        {
+            before = text;
+            text = Regex.Replace(text, @"\(\s*\)", "");
+        }
+        while (text != before);
+
+        return Regex.Replace(text, @"\s{2,}", " ").Trim();
     }
 
     internal static bool SameFood(string? a, string b)
