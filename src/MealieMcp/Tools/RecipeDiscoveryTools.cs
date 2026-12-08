@@ -275,15 +275,26 @@ public static class RecipeDiscoveryTools
 
     /// <summary>
     /// Whether <paramref name="foodName"/> is made from <paramref name="query"/> rather than a kind of it: a word like
-    /// "broth" or "powder" comes after the query's last word ("chicken broth", "red pepper flakes"), while "chicken
-    /// breast" and "red onion" are kinds of chicken and onion.
+    /// "broth" or "powder" comes after the query's last word ("chicken broth", "red pepper flakes") or before an "of"
+    /// leading to it ("cream of chicken"), while "chicken breast", "red onion" and "leg of lamb" are kinds of chicken,
+    /// onion and lamb.
     /// </summary>
     internal static bool IsMadeFrom(string foodName, string query)
     {
         var have = Words(foodName);
         var wanted = Words(query);
-        var last = have.FindLastIndex(h => wanted.Any(w => IngredientParsing.SameFood(h, w)));
-        return last >= 0 && have.Skip(last + 1).Any(h => MadeFromWords.Any(m => IngredientParsing.SameFood(h, m)));
+        var first = have.FindIndex(IsQueryWord);
+        if (first < 0)
+        {
+            return false;
+        }
+
+        var of = have.LastIndexOf("of", first);
+        return have.Skip(have.FindLastIndex(IsQueryWord) + 1).Any(IsMadeFromWord)
+               || (of > 0 && have.Take(of).Any(IsMadeFromWord));
+
+        bool IsQueryWord(string word) => wanted.Any(w => IngredientParsing.SameFood(word, w));
+        static bool IsMadeFromWord(string word) => MadeFromWords.Any(m => IngredientParsing.SameFood(word, m));
     }
 
     private enum LineKind

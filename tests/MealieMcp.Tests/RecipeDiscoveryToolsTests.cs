@@ -290,6 +290,9 @@ public class RecipeDiscoveryToolsTests
     [InlineData("red pepper flakes", "red pepper", true)]
     [InlineData("chicken broth", "chicken broth", false)]
     [InlineData("3 cloves garlic, minced", "garlic", false)]
+    [InlineData("cream of chicken", "chicken", true)]
+    [InlineData("leg of lamb", "lamb", false)]
+    [InlineData("chicken", "pepper", false)]
     public void IsMadeFrom_TellsThingsMadeFromAFoodFromKindsOfIt(string food, string query, bool expected) =>
         Assert.Equal(expected, RecipeDiscoveryTools.IsMadeFrom(food, query));
 
