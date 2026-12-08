@@ -164,10 +164,22 @@ public sealed class MealieClient
         return wanted.ToList();
     }
 
+    /// <summary>
+    /// Meal plan entries overlapping the range. Since v3.30 Mealie leaves out entries planned for a whole week unless
+    /// include_week_entries is set (older servers ignore the parameter). Entries come back by date, a week's entries
+    /// ahead of that day's, each group in the order set in Mealie (v3.32+ keeps a position per entry).
+    /// </summary>
     public async Task<IReadOnlyList<MealPlanEntry>> GetMealPlanAsync(DateOnly start, DateOnly end, CancellationToken ct)
     {
-        var query = $"start_date={start:yyyy-MM-dd}&end_date={end:yyyy-MM-dd}&page=1&perPage=200&orderBy=date&orderDirection=asc";
-        return (await GetAsync<Page<MealPlanEntry>>("api/households/mealplans?" + query, ct)).Items;
+        var query = $"start_date={start:yyyy-MM-dd}&end_date={end:yyyy-MM-dd}&include_week_entries=true" +
+                    "&page=1&perPage=200&orderBy=date&orderDirection=asc";
+        var items = (await GetAsync<Page<MealPlanEntry>>("api/households/mealplans?" + query, ct)).Items;
+        return items
+            .OrderBy(e => e.Date)
+            .ThenBy(e => e.IsWeekEntry ? 0 : 1)
+            .ThenBy(e => e.Position ?? 0)
+            .ThenBy(e => e.Id)
+            .ToList();
     }
 
     public async Task<MealPlanEntry> CreateMealPlanEntryAsync(

@@ -6,6 +6,7 @@ An [MCP](https://modelcontextprotocol.io) server, written in C# on .NET 10, that
 [Mealie](https://mealie.io) instance: search recipes, plan meals, and build shopping lists.
 
 It runs locally next to Claude Desktop and talks to Mealie over the LAN or Tailscale, so nothing is exposed to the internet.
+It works with Mealie v3.28.0 through v3.32.0; [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists what changed between them.
 
 ## Tools
 
@@ -25,9 +26,9 @@ It runs locally next to Claude Desktop and talks to Mealie over the LAN or Tails
 | `add_recipe_to_shopping_list` | write | Add a recipe's ingredients, with optional scaling |
 | `set_shopping_list_items_checked` | write | Check off / un-check items |
 | `set_shopping_list_items_skipped` | write | Mark items skipped / not bought, with an optional reason |
-| `get_meal_plan` | read | Meal plan for a date range (default: next 7 days) |
+| `get_meal_plan` | read | Meal plan for a date range (default: next 7 days), including entries planned for a whole week |
 | `add_meal_plan_entry` | write | Put a recipe or free-text meal on a day |
-| `update_meal_plan_entry` | write | Move an entry to another day or meal, swap its recipe, or change its text |
+| `update_meal_plan_entry` | write | Move an entry to another day or meal, swap its recipe, or change its text (a date pins a week entry to that day) |
 | `remove_meal_plan_entry` | delete | Take an entry off the meal plan (the recipe is not touched) |
 
 Shopping list items are never deleted: an item that wasn't bought is marked skipped instead. It is checked off and its
@@ -88,6 +89,9 @@ Claude Desktop before republishing; it holds a lock on the exe while it runs.
 - `tests/MealieMcp.Smoke`: end-to-end check. It launches the published exe over stdio the way Claude Desktop does, lists the
   tools, and calls the read-only ones against a real Mealie. Add `--write` to also exercise the write tools on a "Food Lion"
   list. That mode adds two test items and checks them off.
+- `--full` calls every tool, the destructive ones included, and checks the results. It only runs against a local
+  throwaway Mealie: [docs/UPGRADING.md](docs/UPGRADING.md) shows how to start one (with or without Docker) and how to
+  check a new Mealie release.
 
 ```powershell
 dotnet run --project tests/MealieMcp.Smoke -- "$PWD\publish\MealieMcp.exe" [--write]
@@ -96,5 +100,8 @@ dotnet run --project tests/MealieMcp.Smoke -- "$PWD\publish\MealieMcp.exe" [--wr
 ## Repo layout
 
 - `src/MealieMcp`: the server (`Mealie/` is the API client, `Tools/` holds the MCP tools)
-- `docs/mealie-openapi-v3.28.0.json`: the Mealie API spec the client was written against
+- `docs/mealie-openapi-v3.32.0.json`: the Mealie API spec the client targets (`v3.28.0` is kept for diffs)
+- `docs/COMPATIBILITY.md`, `docs/UPGRADING.md`: what changed in Mealie since v3.28.0, and how to test a new release
+- `scripts/`: the OpenAPI diff and helpers that run a throwaway Mealie in WSL for the smoke test
+- `HANDOFF.md`: where the current round of work stands
 - The Pi that hosts Mealie is set up from a separate homelab repo.
