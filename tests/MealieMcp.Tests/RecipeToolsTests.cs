@@ -32,6 +32,24 @@ public class RecipeToolsTests
     }
 
     [Fact]
+    public async Task GetRecipe_ShowsHowLongEachStepTakes()
+    {
+        var (client, _) = Create("""
+            {"id":"r","slug":"chili","name":"Chili","recipeIngredient":[],
+             "recipeInstructions":[
+               {"title":"Brown","text":"Brown the beef.","durationSeconds":600},
+               {"text":"Simmer.","durationSeconds":5400},
+               {"text":"Serve."}]}
+            """);
+
+        var json = JsonNode.Parse(await RecipeTools.GetRecipe(client, "chili"))!;
+
+        Assert.Equal(
+            ["Brown: Brown the beef. (10 minutes)", "Simmer. (1 hour 30 minutes)", "Serve."],
+            json["instructions"]!.AsArray().Select(n => n!.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task Import_WarnsWhenPageHadNoRecipe()
     {
         var (client, _) = Create("""

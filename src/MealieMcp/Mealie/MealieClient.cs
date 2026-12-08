@@ -12,6 +12,9 @@ public sealed class MealieClient
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
+    /// <summary>How long a request may take unless the call asks for longer (AI imports and PDFs can be slow).</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
+
     private readonly HttpClient _http;
     private readonly MealieOptions _options;
 
@@ -26,15 +29,132 @@ public sealed class MealieClient
         }
     }
 
-    public Task<Page<RecipeSummary>> SearchRecipesAsync(string? search, int page, int perPage, CancellationToken ct)
+    /// <summary>
+    /// Mealie's version (from the public about endpoint), or null if it isn't a plain release number (e.g. a
+    /// nightly build), in which case callers should assume every feature is there.
+    /// </summary>
+    public async Task<Version?> GetVersionAsync(CancellationToken ct)
     {
-        var query = $"page={page}&perPage={perPage}&orderBy=name&orderDirection=asc";
+        var about = await GetAsync<JsonObject>("api/app/about", ct);
+        var text = about["version"]?.GetValue<string>() ?? "";
+        return Version.TryParse(text.TrimStart('v', 'V').Split('-', '+')[0], out var version) ? version : null;
+    }
+
+    /// <summary>Fails with a clear message when the server is older than the release that added a feature.</summary>
+    public async Task RequireVersionAsync(int major, int minor, string feature, CancellationToken ct)
+    {
+        var version = await GetVersionAsync(ct);
+        if (version is not null && version < new Version(major, minor))
+        {
+            throw new MealieApiException(
+                $"{feature} needs Mealie v{major}.{minor}.0 or later; this server runs v{version.ToString(3)}.");
+        }
+    }
+
+    public Task<Page<RecipeSummary>> SearchRecipesAsync(string? search, int page, int perPage, CancellationToken ct) =>
+        QueryRecipesAsync(search, queryFilter: null, "name", "asc", page, perPage, ct);
+
+    /// <summary>
+    /// Lists recipes matching a text search and/or a Mealie query filter, in the given order. Recipes with no value
+    /// for the sort field go last.
+    /// </summary>
+    public Task<Page<RecipeSummary>> QueryRecipesAsync(
+        string? search, string? queryFilter, string orderBy, string orderDirection, int page, int perPage,
+        CancellationToken ct)
+    {
+        var query = $"page={page}&perPage={perPage}&orderBy={Uri.EscapeDataString(orderBy)}&orderDirection={orderDirection}" +
+                    "&orderByNullPosition=last";
+        if (orderBy == "random")
+        {
+            // Mealie requires a seed for random order; a fresh one gives a new shuffle each call.
+            query += "&paginationSeed=" + Guid.NewGuid().ToString("N");
+        }
+
         if (!string.IsNullOrWhiteSpace(search))
         {
             query += "&search=" + Uri.EscapeDataString(search);
         }
 
+        if (!string.IsNullOrWhiteSpace(queryFilter))
+        {
+            query += "&queryFilter=" + Uri.EscapeDataString(queryFilter);
+        }
+
         return GetAsync<Page<RecipeSummary>>("api/recipes?" + query, ct);
+    }
+
+    /// <summary>Tags, categories or tools ("tags", "categories", "tools"), with their IDs and slugs.</summary>
+    public async Task<IReadOnlyList<Organizer>> GetOrganizersAsync(string kind, CancellationToken ct) =>
+        (await GetAsync<Page<Organizer>>($"api/organizers/{kind}?page=1&perPage=-1&orderBy=name", ct)).Items;
+
+    /// <summary>The ID of the user the API token belongs to.</summary>
+    public async Task<string> GetCurrentUserIdAsync(CancellationToken ct) =>
+        (await GetAsync<JsonObject>("api/users/self", ct))["id"]?.GetValue<string>()
+        ?? throw new MealieApiException("Mealie didn't return the current user's ID.");
+
+    /// <summary>
+    /// Recipes that can be made from the given foods and tools (plus whatever Mealie marks as on hand), each with
+    /// the foods and tools it still needs. Raw JSON: items of { recipe, missingFoods, substitutedFoods, missingTools }.
+    /// </summary>
+    public async Task<JsonArray> SuggestRecipesAsync(
+        IReadOnlyList<string> foodIds, IReadOnlyList<string> toolIds, int limit, int maxMissingFoods,
+        int maxMissingTools, bool includeOnHand, CancellationToken ct)
+    {
+        var query = $"limit={limit}&maxMissingFoods={maxMissingFoods}&maxMissingTools={maxMissingTools}" +
+                    $"&includeFoodsOnHand={Bool(includeOnHand)}&includeToolsOnHand={Bool(includeOnHand)}" +
+                    "&includeSubstitutions=true&orderDirection=desc";
+        query += string.Concat(foodIds.Select(id => "&foods=" + Uri.EscapeDataString(id)));
+        query += string.Concat(toolIds.Select(id => "&tools=" + Uri.EscapeDataString(id)));
+        var result = await GetAsync<JsonObject>("api/recipes/suggestions?" + query, ct);
+        return result["items"]?.AsArray() ?? [];
+
+        static string Bool(bool value) => value ? "true" : "false";
+    }
+
+    /// <summary>Mealie's printable PDF of a recipe (v3.32+).</summary>
+    public async Task<byte[]> GetRecipePdfAsync(string slug, bool includeImages, CancellationToken ct)
+    {
+        var path = $"api/recipes/{Uri.EscapeDataString(slug)}/exports/pdf?include_images={(includeImages ? "true" : "false")}";
+        using var response = await SendAsync(HttpMethod.Get, path, body: null, ct, TimeSpan.FromMinutes(2));
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    /// <summary>Whether an AI provider is set up in Mealie, for text and for images. Null if the server can't say.</summary>
+    public async Task<(bool Text, bool Images)?> GetAiStatusAsync(CancellationToken ct)
+    {
+        try
+        {
+            var settings = await GetAsync<JsonObject>("api/groups/ai-providers/settings", ct);
+            return (settings["aiEnabled"]?.GetValue<bool>() == true, settings["imageProviderEnabled"]?.GetValue<bool>() == true);
+        }
+        catch (MealieApiException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Creates a recipe from uploaded files with Mealie's AI import: documents (PDF, Word, ODT, RTF, text, Markdown,
+    /// HTML; v3.32+) and/or images. Returns the new recipe's slug. Can take minutes: the provider reads everything.
+    /// </summary>
+    public async Task<string> ImportRecipeWithAiAsync(
+        IReadOnlyList<UploadFile> files, string? translateLanguage, CancellationToken ct)
+    {
+        using var form = new MultipartFormDataContent();
+        if (!string.IsNullOrWhiteSpace(translateLanguage))
+        {
+            form.Add(new StringContent(translateLanguage), "translateLanguage");
+        }
+
+        foreach (var file in files)
+        {
+            var part = new ByteArrayContent(file.Bytes);
+            part.Headers.ContentType = new MediaTypeHeaderValue(file.ContentType);
+            form.Add(part, file.IsImage ? "images" : "documents", AsciiFileName(file.FileName));
+        }
+
+        using var response = await SendAsync(HttpMethod.Post, "api/recipes/create/ai", form, ct, TimeSpan.FromMinutes(5));
+        return (await response.Content.ReadFromJsonAsync<string>(Json, ct))!;
     }
 
     public Task<Recipe> GetRecipeAsync(string slug, CancellationToken ct) =>
@@ -59,9 +179,9 @@ public sealed class MealieClient
         return (await response.Content.ReadFromJsonAsync<JsonArray>(Json, ct))!;
     }
 
-    public async Task<IReadOnlyList<JsonObject>> SearchFoodsAsync(string search, CancellationToken ct)
+    public async Task<IReadOnlyList<JsonObject>> SearchFoodsAsync(string search, CancellationToken ct, int perPage = 20)
     {
-        var page = await GetAsync<JsonObject>($"api/foods?search={Uri.EscapeDataString(search)}&page=1&perPage=20", ct);
+        var page = await GetAsync<JsonObject>($"api/foods?search={Uri.EscapeDataString(search)}&page=1&perPage={perPage}", ct);
         return page["items"]?.AsArray().OfType<JsonObject>().ToList() ?? [];
     }
 
@@ -121,9 +241,14 @@ public sealed class MealieClient
         using var _ = await SendAsync(HttpMethod.Post, "api/households/shopping/items/create-bulk", body, ct);
     }
 
-    public async Task AddRecipeToShoppingListAsync(string listId, string recipeId, double scale, CancellationToken ct)
+    public Task AddRecipeToShoppingListAsync(string listId, string recipeId, double scale, CancellationToken ct) =>
+        AddRecipesToShoppingListAsync(listId, [(recipeId, scale)], ct);
+
+    /// <summary>Adds several recipes' ingredients in one request; Mealie merges duplicates across them.</summary>
+    public async Task AddRecipesToShoppingListAsync(
+        string listId, IReadOnlyList<(string RecipeId, double Scale)> recipes, CancellationToken ct)
     {
-        var body = new[] { new { recipeId, recipeIncrementQuantity = scale } };
+        var body = recipes.Select(r => new { recipeId = r.RecipeId, recipeIncrementQuantity = r.Scale }).ToArray();
         using var _ = await SendAsync(HttpMethod.Post,
             $"api/households/shopping/lists/{Uri.EscapeDataString(listId)}/recipe", body, ct);
     }
@@ -182,12 +307,57 @@ public sealed class MealieClient
             .ToList();
     }
 
+    /// <param name="endDate">For an entry planned for a whole week (v3.30+): 6 days after <paramref name="date"/>.</param>
+    /// <param name="scale">Servings multiplier for the recipe (v3.29+); left to Mealie's default of 1 when null.</param>
     public async Task<MealPlanEntry> CreateMealPlanEntryAsync(
-        DateOnly date, string entryType, string? recipeId, string? title, CancellationToken ct)
+        DateOnly date, string entryType, string? recipeId, string? title, DateOnly? endDate, double? scale,
+        CancellationToken ct)
     {
-        var body = new { date = date.ToString("yyyy-MM-dd"), entryType, recipeId, title = title ?? "", text = "" };
+        var body = new JsonObject
+        {
+            ["date"] = date.ToString("yyyy-MM-dd"),
+            ["entryType"] = entryType,
+            ["recipeId"] = recipeId,
+            ["title"] = title ?? "",
+            ["text"] = "",
+        };
+        if (endDate is not null)
+        {
+            body["endDate"] = endDate.Value.ToString("yyyy-MM-dd");
+        }
+
+        if (scale is not null)
+        {
+            body["recipeScale"] = scale.Value;
+        }
+
         using var response = await SendAsync(HttpMethod.Post, "api/households/mealplans", body, ct);
         return (await response.Content.ReadFromJsonAsync<MealPlanEntry>(Json, ct))!;
+    }
+
+    public Task<MealPlanEntry> GetMealPlanEntryAsync(int entryId, CancellationToken ct) =>
+        GetAsync<MealPlanEntry>($"api/households/mealplans/{entryId}", ct);
+
+    /// <summary>
+    /// Saves the order of one day's entries, or one week's (v3.32+). Mealie keeps a separate order for a day's
+    /// entries and for the entries planned for the week starting that day, and rejects the call with a 409 unless
+    /// <paramref name="entryIds"/> lists every entry of that group.
+    /// </summary>
+    public async Task ReorderMealPlanAsync(DateOnly date, DateOnly? weekEndDate, IReadOnlyList<int> entryIds, CancellationToken ct)
+    {
+        var body = new[]
+        {
+            new { date = date.ToString("yyyy-MM-dd"), endDate = weekEndDate?.ToString("yyyy-MM-dd"), entryIds },
+        };
+        using var _ = await SendAsync(HttpMethod.Put, "api/households/mealplans/reorder", body, ct);
+    }
+
+    /// <summary>The household's first day of the week, which Mealie's planner starts each week on.</summary>
+    public async Task<DayOfWeek> GetFirstDayOfWeekAsync(CancellationToken ct)
+    {
+        var preferences = await GetAsync<JsonObject>("api/households/preferences", ct);
+        var day = preferences["firstDayOfWeek"]?.GetValue<int>() ?? 0;
+        return (DayOfWeek)Math.Clamp(day, 0, 6);
     }
 
     /// <summary>Edits a meal plan entry. The update replaces the whole entry, so it is round-tripped from the server.</summary>
@@ -216,7 +386,8 @@ public sealed class MealieClient
                ?? throw new MealieApiException($"Mealie returned an empty response for {path}.");
     }
 
-    private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, object? body, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(
+        HttpMethod method, string path, object? body, CancellationToken ct, TimeSpan? timeout = null)
     {
         if (_options.ApiToken is null)
         {
@@ -225,19 +396,31 @@ public sealed class MealieClient
         }
 
         using var request = new HttpRequestMessage(method, path);
-        if (body is not null)
+        if (body is HttpContent content)
+        {
+            request.Content = content;
+        }
+        else if (body is not null)
         {
             request.Content = JsonContent.Create(body, body.GetType(), options: Json);
         }
 
+        var limit = timeout ?? DefaultTimeout;
+        using var timer = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timer.CancelAfter(limit);
+
         HttpResponseMessage response;
         try
         {
-            response = await _http.SendAsync(request, ct);
+            response = await _http.SendAsync(request, timer.Token);
         }
         catch (HttpRequestException ex)
         {
             throw new MealieApiException($"Could not reach Mealie at {_http.BaseAddress}: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new MealieApiException($"Mealie didn't answer {method} {path} within {limit.TotalSeconds:0} seconds.");
         }
 
         if (!response.IsSuccessStatusCode)
@@ -253,5 +436,21 @@ public sealed class MealieClient
         }
 
         return response;
+    }
+
+    /// <summary>
+    /// The file name with accents dropped and other non-ASCII characters replaced, e.g. "Grandma’s Crêpes.pdf" becomes
+    /// "Grandma_s Crepes.pdf". Mealie reads an upload's type from its name, and its form parser can't be relied on to
+    /// decode an encoded non-ASCII name.
+    /// </summary>
+    internal static string AsciiFileName(string name)
+    {
+        var ascii = new string(name.Normalize(System.Text.NormalizationForm.FormD)
+            .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark)
+            .Select(c => c is >= ' ' and <= '~' and not ('"' or '\\') ? c : '_')
+            .ToArray());
+        return Path.GetFileNameWithoutExtension(ascii).Any(char.IsAsciiLetterOrDigit)
+            ? ascii
+            : "upload" + Path.GetExtension(ascii);
     }
 }

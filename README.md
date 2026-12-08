@@ -13,8 +13,12 @@ It works with Mealie v3.28.0 through v3.32.0; [docs/COMPATIBILITY.md](docs/COMPA
 | Tool | Kind | What it does |
 |---|---|---|
 | `search_recipes` | read | Search recipes by text; returns slugs |
-| `get_recipe` | read | Ingredients and instructions for a recipe |
+| `find_recipes` | read | Find recipes by tags, categories, tools, foods used or avoided, total time, rating, favorites, or not made lately |
+| `suggest_recipes` | read | What to make with the foods at hand, fewest missing ingredients first, with substitutions |
+| `get_recipe` | read | Ingredients and instructions for a recipe, with each step's time when the recipe gives one |
 | `import_recipe_from_url` | write | Scrape a recipe page into Mealie; warns if the page had no recipe |
+| `import_recipe_from_file` | write | Import a recipe from PDF, Word, text or HTML files, or photos of a recipe card, with Mealie's AI |
+| `export_recipe_pdf` | write | Save a printable PDF of a recipe to a folder on this PC (Downloads by default); never overwrites a file |
 | `parse_recipe_ingredients` | write* | Turn free-text ingredient lines into quantity/unit/food (preview unless `apply=true`) |
 | `set_food_section` | write* | File foods under a store section (e.g. ginger → Produce) |
 | `list_shopping_lists` | read | Shopping lists and their IDs |
@@ -24,12 +28,18 @@ It works with Mealie v3.28.0 through v3.32.0; [docs/COMPATIBILITY.md](docs/COMPA
 | `add_shopping_list_items` | write | Add free-text items, filed under a given store section or one guessed from the food |
 | `update_shopping_list_items` | write | Change an item's text, quantity or store section (e.g. the exact product bought) |
 | `add_recipe_to_shopping_list` | write | Add a recipe's ingredients, with optional scaling |
+| `add_meal_plan_to_shopping_list` | write | Add every recipe planned between two dates to a list, each once at its total scale |
 | `set_shopping_list_items_checked` | write | Check off / un-check items |
 | `set_shopping_list_items_skipped` | write | Mark items skipped / not bought, with an optional reason |
 | `get_meal_plan` | read | Meal plan for a date range (default: next 7 days), including entries planned for a whole week |
-| `add_meal_plan_entry` | write | Put a recipe or free-text meal on a day |
-| `update_meal_plan_entry` | write | Move an entry to another day or meal, swap its recipe, or change its text (a date pins a week entry to that day) |
+| `add_meal_plan_entry` | write | Put a recipe or free-text meal on a day, or on a whole week with `forWeek`, optionally scaled |
+| `update_meal_plan_entry` | write | Move an entry to another day or meal, swap its recipe, change its text or scale, or switch it between a day and its week |
+| `reorder_meal_plan_entries` | write | Set the order of the entries on a day or week, like dragging them in Mealie |
 | `remove_meal_plan_entry` | delete | Take an entry off the meal plan (the recipe is not touched) |
+
+Some tools use features of newer Mealie releases and say so when the server is older: a meal's scale and the total-time
+filter need v3.29, week entries v3.30, and reordering, PDF export and importing documents (rather than photos) v3.32.
+`import_recipe_from_file` also needs an AI provider set up in Mealie, and the files' content goes to that provider.
 
 Shopping list items are never deleted: an item that wasn't bought is marked skipped instead. It is checked off and its
 text gets a `[skipped]` tag (or `[skipped: out of stock]`) so the list still records what happened. The only delete tool
@@ -91,7 +101,8 @@ Claude Desktop before republishing; it holds a lock on the exe while it runs.
   list. That mode adds two test items and checks them off.
 - `--full` calls every tool, the destructive ones included, and checks the results. It only runs against a local
   throwaway Mealie: [docs/UPGRADING.md](docs/UPGRADING.md) shows how to start one (with or without Docker) and how to
-  check a new Mealie release.
+  check a new Mealie release. Add `--fake-ai <url>` to test the file imports against `scripts/throwaway-mealie/fake-ai.py`,
+  a stand-in AI provider that needs no API key.
 
 ```powershell
 dotnet run --project tests/MealieMcp.Smoke -- "$PWD\publish\MealieMcp.exe" [--write]

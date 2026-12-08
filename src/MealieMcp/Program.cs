@@ -11,7 +11,8 @@ builder.Logging.AddConsole(o => o.LogToStandardErrorThreshold = LogLevel.Trace);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
 builder.Services.AddSingleton(MealieOptions.FromEnvironment());
-builder.Services.AddHttpClient<MealieClient>(http => http.Timeout = TimeSpan.FromSeconds(60));
+// MealieClient sets a timeout per request (60 seconds, longer for AI imports and PDFs), so the client itself has none.
+builder.Services.AddHttpClient<MealieClient>(http => http.Timeout = Timeout.InfiniteTimeSpan);
 
 builder.Services
     .AddMcpServer()

@@ -21,7 +21,13 @@ internal static class FullSmoke
         "add_shopping_list_items", "update_shopping_list_items", "add_recipe_to_shopping_list",
         "set_shopping_list_items_checked", "set_shopping_list_items_skipped",
         "get_meal_plan", "add_meal_plan_entry", "update_meal_plan_entry", "remove_meal_plan_entry",
+        "find_recipes", "suggest_recipes", "reorder_meal_plan_entries", "add_meal_plan_to_shopping_list",
+        "import_recipe_from_file", "export_recipe_pdf",
     ];
+
+    /// <summary>A 16×16 PNG, for the photo import.</summary>
+    private const string TinyPng =
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mN4cWICSYhhVMOohuGrAQCOvkAf2mZTAQAAAABJRU5ErkJggg==";
 
     public static string? CheckEnvironment()
     {
@@ -36,7 +42,11 @@ internal static class FullSmoke
             : null;
     }
 
-    public static async Task<int> RunAsync(McpClient client, string? importUrl)
+    /// <param name="fakeAiUrl">
+    /// Base URL, as Mealie sees it, of scripts/throwaway-mealie/fake-ai.py. When given, the test points Mealie's AI
+    /// provider at it and imports recipes from files; otherwise it only checks the errors.
+    /// </param>
+    public static async Task<int> RunAsync(McpClient client, string? importUrl, string? fakeAiUrl = null)
     {
         var s = new Session(client);
         var tools = (await client.ListToolsAsync()).Select(t => t.Name).ToHashSet();
@@ -99,6 +109,48 @@ internal static class FullSmoke
         }
 
         await s.CallExpectingError("import_recipe_from_url", new() { ["url"] = "ftp://example.com/x" }, "not a valid");
+
+        // ---- Finding recipes (the test recipe's ingredients are parsed by now, so the food filters see them)
+        var foods = await api.RecipeFoodsAsync(slug);
+        s.Check(foods.Count >= 3, $"the parsed test recipe links foods ({string.Join(", ", foods)})");
+        var food = foods.FirstOrDefault(f => f.Equals("garlic", StringComparison.OrdinalIgnoreCase)) ?? foods.LastOrDefault() ?? "garlic";
+        bool Finds(JsonElement? result) =>
+            result is { } r && r.TryGetProperty("recipes", out var found) && found.EnumerateArray().Any(x => x.Str("slug") == slug);
+
+        var withFood = await s.Call("find_recipes", new() { ["text"] = recipeName, ["withFoods"] = new[] { food }, ["notMadeInDays"] = 7, ["limit"] = 50 });
+        s.Check(Finds(withFood), $"find_recipes finds the recipe by a food it uses ({food}) and as not made lately");
+        var withoutFood = await s.Call("find_recipes", new() { ["text"] = recipeName, ["withoutFoods"] = new[] { food }, ["limit"] = 50 });
+        s.Check(withoutFood is not null && !Finds(withoutFood), $"find_recipes leaves it out when avoiding {food}");
+
+        await api.TagRecipeAsync(slug, "MCP Smoke");
+        var tagged = await s.Call("find_recipes", new() { ["tags"] = new[] { "mcp smoke" }, ["sort"] = "newest", ["limit"] = 50 });
+        s.Check(Finds(tagged), "find_recipes finds the recipe by tag");
+        await s.CallExpectingError("find_recipes", new() { ["tags"] = new[] { "no-such-tag-mcp-smoke" } }, "No tag named");
+
+        var notFavorite = await s.Call("find_recipes", new() { ["text"] = recipeName, ["favoritesOnly"] = true, ["sort"] = "random" });
+        s.Check(notFavorite is not null && !Finds(notFavorite), "find_recipes favoritesOnly leaves out a recipe that isn't a favorite (random order)");
+        await api.RateAsync(slug, rating: 5, favorite: true);
+        var favorite = await s.Call("find_recipes", new() { ["text"] = recipeName, ["favoritesOnly"] = true, ["minRating"] = 4, ["sort"] = "rating" });
+        s.Check(Finds(favorite), "find_recipes finds it once it's a 5-star favorite");
+
+        if (version >= new Version(3, 29))
+        {
+            var quick = await s.Call("find_recipes", new() { ["text"] = recipeName, ["maxTotalMinutes"] = 60, ["sort"] = "quickest" });
+            s.Check(quick is not null && !Finds(quick), "find_recipes maxTotalMinutes 60 leaves out the 70-minute recipe");
+            var slower = await s.Call("find_recipes", new() { ["text"] = recipeName, ["maxTotalMinutes"] = 75, ["sort"] = "quickest" });
+            s.Check(Finds(slower), "find_recipes maxTotalMinutes 75 finds it");
+        }
+        else
+        {
+            await s.CallExpectingError("find_recipes", new() { ["maxTotalMinutes"] = 60 }, "v3.29.0");
+        }
+
+        var onHand = foods.Where(f => !f.Equals(food, StringComparison.OrdinalIgnoreCase)).ToArray();
+        var suggested = await s.Call("suggest_recipes", new() { ["foods"] = onHand, ["maxMissingFoods"] = 1, ["limit"] = 30 });
+        var chili = suggested?.GetProperty("suggestions").EnumerateArray()
+            .FirstOrDefault(x => x.Str("name")?.StartsWith("MCP Smoke Chili", StringComparison.Ordinal) == true);
+        s.Check(chili?.Strings("missingFoods") is [var missing] && missing.Equals(food, StringComparison.OrdinalIgnoreCase),
+            $"suggest_recipes suggests a smoke chili that only lacks {food}");
 
         // ---- Shopping lists
         await s.Call("list_shopping_lists");
@@ -188,17 +240,59 @@ internal static class FullSmoke
 
         var toRemove = new List<int> { dinnerId, leftoversId };
 
+        // A second meal of the recipe on day 4, then days 2-4 of the plan onto a new list: the recipe goes on once at the
+        // summed scale (v3.29+ stores a scale per entry), and the text entry on day 2 is reported as skipped.
+        var expectedScale = 2.0;
+        if (version >= new Version(3, 29))
+        {
+            var scaled = await s.Call("add_meal_plan_entry", new() { ["date"] = Day(4), ["entryType"] = "dinner", ["recipeSlug"] = slug, ["scale"] = 2 });
+            var scaledId = scaled?.GetProperty("id").GetInt32() ?? -1;
+            toRemove.Add(scaledId);
+            s.Check(scaled?.Num("scale") == 2, "add_meal_plan_entry sets a scale");
+            var rescaled = await s.Call("update_meal_plan_entry", new() { ["entryId"] = scaledId, ["scale"] = 3 });
+            s.Check(rescaled?.Num("scale") == 3, "update_meal_plan_entry changes the scale");
+            expectedScale = 4;
+        }
+        else
+        {
+            await s.CallExpectingError("add_meal_plan_entry", new() { ["date"] = Day(4), ["recipeSlug"] = slug, ["scale"] = 2 }, "v3.29.0");
+            var again2 = await s.Call("add_meal_plan_entry", new() { ["date"] = Day(4), ["entryType"] = "dinner", ["recipeSlug"] = slug });
+            toRemove.Add(again2?.GetProperty("id").GetInt32() ?? -1);
+        }
+
+        var planList = await s.Call("create_shopping_list", new() { ["name"] = "MCP Smoke plan " + Guid.NewGuid().ToString("N")[..6] });
+        var planListId = planList?.Str("id");
+        var shopped = await s.Call("add_meal_plan_to_shopping_list", new() { ["listId"] = planListId, ["startDate"] = Day(2), ["endDate"] = Day(4) });
+        var shoppedChili = shopped?.GetProperty("recipes").EnumerateArray().FirstOrDefault(r => r.Str("recipe") == recipeName);
+        s.Check(shoppedChili?.Num("scale") == expectedScale && shoppedChili?.Len("meals") == 2,
+            $"add_meal_plan_to_shopping_list adds the recipe once, at scale {expectedScale}, for its 2 meals");
+        s.Check(shopped?.Strings("skipped").Any(t => t.Contains("Leftovers again")) == true,
+            "add_meal_plan_to_shopping_list reports the text entry as skipped");
+        var planItems = Items(await s.Call("get_shopping_list", new() { ["listId"] = planListId }));
+        var pounds = $"{2 * expectedScale:0.##}";
+        s.Check(planItems.Any(i => i.Text.Contains(pounds) && i.Text.Contains("beef", StringComparison.OrdinalIgnoreCase)),
+            $"the list asks for {pounds} lb of beef ({string.Join("; ", planItems.Select(i => i.Text))})");
+
         if (version >= new Version(3, 32))
         {
-            // Entries on one day keep the order set in Mealie (v3.32 stores a position per entry).
+            // Entries on one day keep the order set in Mealie (v3.32 stores a position per entry), and the tool sets it.
             var first = await s.Call("add_meal_plan_entry", new() { ["date"] = Day(5), ["entryType"] = "dinner", ["title"] = "Order A" });
             var second = await s.Call("add_meal_plan_entry", new() { ["date"] = Day(5), ["entryType"] = "dinner", ["title"] = "Order B" });
             var (a, b) = (first?.GetProperty("id").GetInt32() ?? -1, second?.GetProperty("id").GetInt32() ?? -1);
             toRemove.AddRange([a, b]);
             await api.ReorderAsync(today.AddDays(5), b, a);
-            plan = await s.Call("get_meal_plan", new() { ["startDate"] = Day(5), ["endDate"] = Day(5) });
-            var order = plan?.EnumerateArray().Select(e => e.GetProperty("id").GetInt32()).ToList() ?? [];
+            var order = Ids(await s.Call("get_meal_plan", new() { ["startDate"] = Day(5), ["endDate"] = Day(5) }));
             s.Check(order.IndexOf(b) >= 0 && order.IndexOf(b) < order.IndexOf(a), "get_meal_plan keeps the order set in Mealie");
+
+            var reordered = await s.Call("reorder_meal_plan_entries", new() { ["entryIds"] = new[] { a } });
+            s.Check(reordered?.Bool("reordered") == true, "reorder_meal_plan_entries reorders");
+            order = Ids(await s.Call("get_meal_plan", new() { ["startDate"] = Day(5), ["endDate"] = Day(5) }));
+            s.Check(order.IndexOf(a) >= 0 && order.IndexOf(a) < order.IndexOf(b), "reorder_meal_plan_entries puts the given entry first");
+            await s.CallExpectingError("reorder_meal_plan_entries", new() { ["entryIds"] = new[] { a, dinnerId } }, "aren't planned for");
+        }
+        else
+        {
+            await s.CallExpectingError("reorder_meal_plan_entries", new() { ["entryIds"] = new[] { dinnerId } }, "v3.32.0");
         }
 
         if (version >= new Version(3, 30))
@@ -211,6 +305,37 @@ internal static class FullSmoke
             s.Check(week?.Bool("forWeek") == true && week?.Str("endDate") == Day(6), "get_meal_plan shows week entries");
             var pinned = await s.Call("update_meal_plan_entry", new() { ["entryId"] = weekId, ["date"] = Day(2) });
             s.Check(pinned?.Str("date") == Day(2) && pinned?.Bool("forWeek") is null, "update_meal_plan_entry plans a week entry for a day");
+
+            // And the tools make week entries themselves, starting on the household's first day of the week.
+            var weekly = await s.Call("add_meal_plan_entry", new() { ["date"] = Day(1), ["entryType"] = "dinner", ["title"] = "MCP smoke week", ["forWeek"] = true });
+            var weeklyId = weekly?.GetProperty("id").GetInt32() ?? -1;
+            toRemove.Add(weeklyId);
+            var weekStart = DateOnly.TryParseExact(weekly?.Str("date"), "yyyy-MM-dd", out var start) ? start : DateOnly.MinValue;
+            s.Check(weekly?.Bool("forWeek") == true && weekStart >= today.AddDays(-5) && weekStart <= today.AddDays(1)
+                    && weekly?.Str("endDate") == weekStart.AddDays(6).ToString("yyyy-MM-dd"),
+                $"add_meal_plan_entry plans a meal for the week ({weekly?.Str("date")} to {weekly?.Str("endDate")})");
+            var unpinned = await s.Call("update_meal_plan_entry", new() { ["entryId"] = weekId, ["forWeek"] = true });
+            s.Check(unpinned?.Bool("forWeek") == true && unpinned?.Str("endDate") is not null, "update_meal_plan_entry turns a day entry into a week entry");
+
+            // Mealie orders a week's entries apart from its days' entries (v3.32).
+            if (version >= new Version(3, 32) && unpinned?.Str("date") is { } sameWeek && sameWeek == weekly?.Str("date"))
+            {
+                List<int> WeekOrder(JsonElement? p) =>
+                    p?.EnumerateArray().Where(e => e.Bool("forWeek") == true).Select(e => e.GetProperty("id").GetInt32()).ToList() ?? [];
+
+                await s.Call("reorder_meal_plan_entries", new() { ["entryIds"] = new[] { weekId, weeklyId } });
+                var weekOrder = WeekOrder(await s.Call("get_meal_plan", new() { ["startDate"] = sameWeek, ["endDate"] = sameWeek }));
+                var firstPass = weekOrder.IndexOf(weekId) >= 0 && weekOrder.IndexOf(weekId) < weekOrder.IndexOf(weeklyId);
+                var reorderedWeek = await s.Call("reorder_meal_plan_entries", new() { ["entryIds"] = new[] { weeklyId } });
+                weekOrder = WeekOrder(await s.Call("get_meal_plan", new() { ["startDate"] = sameWeek, ["endDate"] = sameWeek }));
+                s.Check(firstPass && reorderedWeek?.Bool("forWeek") == true
+                        && weekOrder.IndexOf(weeklyId) >= 0 && weekOrder.IndexOf(weeklyId) < weekOrder.IndexOf(weekId),
+                    $"reorder_meal_plan_entries orders the entries planned for a week ({string.Join(", ", weekOrder)})");
+            }
+        }
+        else
+        {
+            await s.CallExpectingError("add_meal_plan_entry", new() { ["date"] = Day(1), ["title"] = "MCP smoke week", ["forWeek"] = true }, "v3.30.0");
         }
 
         foreach (var id in toRemove)
@@ -222,8 +347,124 @@ internal static class FullSmoke
         plan = await s.Call("get_meal_plan", new() { ["startDate"] = Day(0), ["endDate"] = Day(6) });
         s.Check(plan?.EnumerateArray().All(e => !toRemove.Contains(e.GetProperty("id").GetInt32())) == true, "removed entries are gone");
 
+        // ---- Files
+        var folder = Directory.CreateTempSubdirectory("mcp-smoke-").FullName;
+        try
+        {
+            await CheckFilesAsync(s, api, version, slug, folder, fakeAiUrl);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+
         return s.Finish();
     }
+
+    private static async Task CheckFilesAsync(Session s, Fixtures api, Version version, string slug, string folder, string? fakeAiUrl)
+    {
+        if (version >= new Version(3, 32))
+        {
+            var pdf = await s.Call("export_recipe_pdf", new() { ["slug"] = slug, ["folder"] = folder });
+            var copy = await s.Call("export_recipe_pdf", new() { ["slug"] = slug, ["folder"] = folder, ["includeImages"] = false });
+            var (path, copyPath) = (pdf?.Str("path"), copy?.Str("path"));
+            s.Check(path is not null && File.Exists(path) && File.ReadAllBytes(path).AsSpan().StartsWith("%PDF-"u8),
+                "export_recipe_pdf saves a PDF");
+            s.Check(copyPath is not null && copyPath != path && Path.GetFileName(copyPath).Contains("(2)") && File.Exists(path),
+                "export_recipe_pdf saves a second copy beside the first, never over it");
+        }
+        else
+        {
+            await s.CallExpectingError("export_recipe_pdf", new() { ["slug"] = slug, ["folder"] = folder }, "v3.32.0");
+        }
+
+        await s.CallExpectingError("import_recipe_from_file", new() { ["paths"] = new[] { Path.Combine(folder, "missing.pdf") } }, "no file");
+
+        // A PDF with a text layer and a text file make one recipe; the fake AI reads the Title/Ingredient/Step lines.
+        var title = "MCP Smoke PDF Lasagna " + Guid.NewGuid().ToString("N")[..6];
+        var pdfPath = Path.Combine(folder, "Grandma’s lasagna – card.pdf");
+        await File.WriteAllBytesAsync(pdfPath, TextPdf(
+            $"Title: {title}", "Ingredient: 12 lasagna noodles", "Ingredient: 1 lb ricotta",
+            "Step: Layer the noodles and ricotta.", "Step: Bake for 45 minutes."));
+        var notesPath = Path.Combine(folder, "lasagna notes.txt");
+        await File.WriteAllTextAsync(notesPath, "Ingredient: 2 cups marinara\n");
+        var photoPath = Path.Combine(folder, "recipe card.png");
+        await File.WriteAllBytesAsync(photoPath, Convert.FromBase64String(TinyPng));
+
+        if (fakeAiUrl is null)
+        {
+            if (await api.AiEnabledAsync())
+            {
+                Console.WriteLine("\nimport_recipe_from_file: not run; Mealie has an AI provider and no --fake-ai was given.");
+                return;
+            }
+
+            await s.CallExpectingError("import_recipe_from_file", new() { ["paths"] = new[] { notesPath } },
+                version >= new Version(3, 32) ? "no AI provider" : "v3.32.0");
+            return;
+        }
+
+        await api.UseFakeAiAsync(fakeAiUrl);
+        var photo = await s.Call("import_recipe_from_file", new() { ["paths"] = new[] { photoPath } });
+        s.Check(photo?.Str("name")?.StartsWith("MCP Smoke Photo Card", StringComparison.Ordinal) == true
+                && photo?.Num("ingredientCount") == 2 && photo?.Num("stepCount") == 1,
+            "import_recipe_from_file imports a photo through Mealie's AI");
+
+        if (version >= new Version(3, 32))
+        {
+            var doc = await s.Call("import_recipe_from_file", new() { ["paths"] = new[] { pdfPath, notesPath } });
+            s.Check(doc?.Str("name") == title && doc?.Num("ingredientCount") == 3 && doc?.Num("stepCount") == 2,
+                "import_recipe_from_file makes one recipe from a PDF and a text file");
+            var lines = (await s.Call("get_recipe", new() { ["slug"] = doc?.Str("slug") ?? "" }))?.Strings("ingredients") ?? [];
+            s.Check(lines.Any(l => l.Contains("ricotta")) && lines.Any(l => l.Contains("marinara")),
+                "the imported recipe has the ingredients of both files");
+        }
+        else
+        {
+            await s.CallExpectingError("import_recipe_from_file", new() { ["paths"] = new[] { pdfPath } }, "v3.32.0");
+        }
+    }
+
+    /// <summary>A one-page PDF with the lines as real text, so Mealie can read it without OCR.</summary>
+    private static byte[] TextPdf(params string[] lines)
+    {
+        var text = new System.Text.StringBuilder("BT /F1 12 Tf 16 TL 72 720 Td\n");
+        foreach (var line in lines)
+        {
+            text.Append('(').Append(line.Replace(@"\", @"\\").Replace("(", @"\(").Replace(")", @"\)")).Append(") Tj T*\n");
+        }
+
+        text.Append("ET");
+        string[] objects =
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            $"<< /Length {text.Length} >>\nstream\n{text}\nendstream",
+        ];
+
+        var pdf = new System.Text.StringBuilder("%PDF-1.4\n");
+        var offsets = new List<int>();
+        for (var i = 0; i < objects.Length; i++)
+        {
+            offsets.Add(pdf.Length);
+            pdf.Append($"{i + 1} 0 obj\n{objects[i]}\nendobj\n");
+        }
+
+        var xref = pdf.Length;
+        pdf.Append($"xref\n0 {objects.Length + 1}\n0000000000 65535 f \n");
+        foreach (var offset in offsets)
+        {
+            pdf.Append($"{offset:D10} 00000 n \n");
+        }
+
+        pdf.Append($"trailer\n<< /Size {objects.Length + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        return System.Text.Encoding.ASCII.GetBytes(pdf.ToString());
+    }
+
+    private static List<int> Ids(JsonElement? plan) =>
+        plan?.EnumerateArray().Select(e => e.GetProperty("id").GetInt32()).ToList() ?? [];
 
     /// <summary>Direct API calls that set up data the MCP tools can't create (or can't create on every version).</summary>
     private sealed class Fixtures : IDisposable
@@ -302,6 +543,73 @@ internal static class FullSmoke
             response.EnsureSuccessStatusCode();
         }
 
+        /// <summary>Names of the foods the recipe's parsed ingredients link to.</summary>
+        public async Task<List<string>> RecipeFoodsAsync(string slug)
+        {
+            var recipe = await _http.GetFromJsonAsync<JsonObject>($"api/recipes/{slug}");
+            return recipe!["recipeIngredient"]!.AsArray()
+                .Select(i => i?["food"]?["name"]?.GetValue<string>())
+                .OfType<string>()
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        public async Task TagRecipeAsync(string slug, string tagName)
+        {
+            var tags = await _http.GetFromJsonAsync<JsonObject>("api/organizers/tags?page=1&perPage=-1");
+            var tag = tags!["items"]!.AsArray().OfType<JsonObject>().FirstOrDefault(t => t["name"]?.GetValue<string>() == tagName);
+            if (tag is null)
+            {
+                var created = await _http.PostAsJsonAsync("api/organizers/tags", new { name = tagName });
+                created.EnsureSuccessStatusCode();
+                tag = (await created.Content.ReadFromJsonAsync<JsonObject>())!;
+            }
+
+            var body = new JsonObject
+            {
+                ["tags"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = tag["id"]!.GetValue<string>(),
+                    ["name"] = tag["name"]!.GetValue<string>(),
+                    ["slug"] = tag["slug"]!.GetValue<string>(),
+                }),
+            };
+            (await _http.PatchAsJsonAsync($"api/recipes/{slug}", body)).EnsureSuccessStatusCode();
+        }
+
+        /// <summary>Rates the recipe as the token's user, which also sets whether it's a favorite.</summary>
+        public async Task RateAsync(string slug, int rating, bool favorite)
+        {
+            var me = await _http.GetFromJsonAsync<JsonObject>("api/users/self");
+            var response = await _http.PostAsJsonAsync($"api/users/{me!["id"]!.GetValue<string>()}/ratings/{slug}",
+                new { rating, isFavorite = favorite });
+            response.EnsureSuccessStatusCode();
+        }
+
+        public async Task<bool> AiEnabledAsync()
+        {
+            var settings = await _http.GetFromJsonAsync<JsonObject>("api/groups/ai-providers/settings");
+            return settings?["aiEnabled"]?.GetValue<bool>() == true;
+        }
+
+        /// <summary>Adds a provider at <paramref name="baseUrl"/> and makes it Mealie's text and image provider.</summary>
+        public async Task UseFakeAiAsync(string baseUrl)
+        {
+            var created = await _http.PostAsJsonAsync("api/groups/ai-providers/providers", new
+            {
+                name = "MCP smoke fake AI " + Guid.NewGuid().ToString("N")[..6],
+                baseUrl,
+                apiKey = "not-a-real-key",
+                model = "fake",
+                timeout = 60,
+            });
+            created.EnsureSuccessStatusCode();
+            var id = (await created.Content.ReadFromJsonAsync<JsonObject>())!["id"]!.GetValue<string>();
+            var settings = await _http.PutAsJsonAsync("api/groups/ai-providers/settings",
+                new { defaultProviderId = id, audioProviderId = (string?)null, imageProviderId = id });
+            settings.EnsureSuccessStatusCode();
+        }
+
         public void Dispose() => _http.Dispose();
     }
 
@@ -321,6 +629,14 @@ internal static class FullSmoke
     private static bool? Bool(this JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? v.GetBoolean() : null;
+
+    private static double? Num(this JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+
+    private static List<string> Strings(this JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
+            : [];
 
     private static int Len(this JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.GetArrayLength() : -1;
