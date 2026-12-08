@@ -12,7 +12,7 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 - Homelab PR #1 (branch `mealie-v3.32`, open): pins `pi4/mealie/compose.yaml` to v3.32.0 and adds the upgrade and
   rollback runbook `pi4/mealie/UPGRADING.md`. **Merge it only once the Pi is upgraded, and upgrade the Pi only after
   the user's go-ahead in chat.**
-- New tools (branch `mealie-v3.32`, the PR after #2): the user picked all four proposals plus "any other cool ones".
+- New tools (PR #3): the user picked all four proposals plus "any other cool ones".
   - `find_recipes`: tags, categories, tools, foods used or avoided, total time, rating, favorites, not made lately.
   - `suggest_recipes`: what to make with the foods at hand (`/api/recipes/suggestions`).
   - `add_meal_plan_entry` / `update_meal_plan_entry`: `forWeek` and `scale`.
@@ -27,10 +27,11 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 
 ## Left to do
 
-1. Merge the new-tools PR once CI is green (no auto-merge).
-2. With the user's go-ahead only: upgrade the Pi with the homelab runbook, republish `publish/MealieMcp.exe` from
+1. With the user's go-ahead only: upgrade the Pi with the homelab runbook, republish `publish/MealieMcp.exe` from
    `main` (quit Claude Desktop first), check the tools against the real data, then merge homelab PR #1.
-3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
+   Republishing is also safe before the upgrade: on v3.28 the new tools do what that version allows and say
+   what needs a newer one.
+2. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
    plan iCal feed (only reachable on the tailnet).
 
 ## Resuming the test setup
