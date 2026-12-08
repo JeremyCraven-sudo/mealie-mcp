@@ -3,13 +3,16 @@
 // against the real Mealie instance. Usage: MealieMcp.Smoke <path-to-MealieMcp.exe> [--write]
 // --write also exercises the additive tools on a "Food Lion" list: it adds two test items and
 // checks them off (nothing is deleted; clear checked items in Mealie afterwards if you like).
+// --full [--import-url <url>] calls every tool, destructive ones included, against a local
+// throwaway Mealie only (see FullSmoke.cs and docs/UPGRADING.md).
 using System.Text.Json;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
 // --call <tool> [json-args] calls one tool, prints its full result, and exits.
 var write = args.Contains("--write");
-string? callTool = null, callArgs = null;
+var full = args.Contains("--full");
+string? callTool = null, callArgs = null, importUrl = null;
 var callAt = Array.IndexOf(args, "--call");
 if (callAt >= 0 && callAt + 1 < args.Length)
 {
@@ -18,10 +21,23 @@ if (callAt >= 0 && callAt + 1 < args.Length)
     args = args[..callAt];
 }
 
-args = args.Where(a => a != "--write").ToArray();
+var importAt = Array.IndexOf(args, "--import-url");
+if (importAt >= 0 && importAt + 1 < args.Length)
+{
+    importUrl = args[importAt + 1];
+    args = [.. args[..importAt], .. args[(importAt + 2)..]];
+}
+
+args = args.Where(a => a is not ("--write" or "--full")).ToArray();
 if (args.Length != 1 || !File.Exists(args[0]))
 {
-    Console.Error.WriteLine("Usage: MealieMcp.Smoke <path-to-MealieMcp.exe> [--write] [--call <tool> [json-args]]");
+    Console.Error.WriteLine("Usage: MealieMcp.Smoke <path-to-MealieMcp.exe> [--write | --full [--import-url <url>]] [--call <tool> [json-args]]");
+    return 2;
+}
+
+if (full && FullSmoke.CheckEnvironment() is { } problem)
+{
+    Console.Error.WriteLine(problem);
     return 2;
 }
 
@@ -55,6 +71,11 @@ foreach (var tool in tools.OrderBy(t => t.Name))
 {
     var a = tool.ProtocolTool.Annotations;
     Console.WriteLine($"  tool {tool.Name,-34} readOnly={a?.ReadOnlyHint} destructive={a?.DestructiveHint}");
+}
+
+if (full)
+{
+    return await FullSmoke.RunAsync(client, importUrl);
 }
 
 var failures = 0;

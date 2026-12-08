@@ -13,7 +13,9 @@ public static class MealPlanTools
 
     [McpServerTool(Name = "get_meal_plan", Title = "Get meal plan", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Gets meal plan entries between two dates (inclusive). Defaults to the next 7 days. " +
-                 "Each entry's id is what update_meal_plan_entry and remove_meal_plan_entry take.")]
+                 "Each entry's id is what update_meal_plan_entry and remove_meal_plan_entry take. Entries planned for a " +
+                 "whole week rather than a day come back with forWeek=true and the week's endDate. scale is the servings " +
+                 "multiplier set on the entry (e.g. 2 for a double batch), shown only when it isn't 1.")]
     public static Task<string> GetMealPlan(
         MealieClient mealie,
         [Description("Start date, yyyy-MM-dd. Defaults to today.")] string? startDate = null,
@@ -32,10 +34,13 @@ public static class MealPlanTools
         {
             e.Id,
             date = e.Date.ToString("yyyy-MM-dd"),
-            day = e.Date.DayOfWeek.ToString(),
+            day = e.IsWeekEntry ? null : e.Date.DayOfWeek.ToString(),
+            forWeek = e.IsWeekEntry ? true : (bool?)null,
+            endDate = e.EndDate?.ToString("yyyy-MM-dd"),
             e.EntryType,
             recipe = e.Recipe?.Name,
             recipeSlug = e.Recipe?.Slug,
+            scale = Scale(e),
             title = string.IsNullOrWhiteSpace(e.Title) ? null : e.Title,
             note = string.IsNullOrWhiteSpace(e.Text) ? null : e.Text,
         }));
@@ -72,7 +77,8 @@ public static class MealPlanTools
     });
 
     [McpServerTool(Name = "update_meal_plan_entry", Title = "Change meal plan entry", Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Changes a meal plan entry: move it to another date or meal, swap its recipe, or change its text. Fields left out are unchanged.")]
+    [Description("Changes a meal plan entry: move it to another date or meal, swap its recipe, or change its text. Fields left out are unchanged. " +
+                 "Giving a date to an entry planned for a whole week plans it for that day instead.")]
     public static Task<string> UpdateMealPlanEntry(
         MealieClient mealie,
         [Description("Entry id from get_meal_plan.")] int entryId,
@@ -98,7 +104,17 @@ public static class MealPlanTools
 
         var entry = await mealie.UpdateMealPlanEntryAsync(entryId, e =>
         {
-            if (day is not null) e["date"] = day.Value.ToString("yyyy-MM-dd");
+            if (day is not null)
+            {
+                e["date"] = day.Value.ToString("yyyy-MM-dd");
+                // A week entry (v3.30+) must end 6 days after its date; moved to a date, it becomes that day's
+                // meal, like Mealie's "Cooking it today".
+                if (e["endDate"] is not null)
+                {
+                    e["endDate"] = null;
+                }
+            }
+
             if (type is not null) e["entryType"] = type;
             if (recipeId is not null) e["recipeId"] = recipeId;
             if (clearRecipe) e["recipeId"] = null;
@@ -115,6 +131,8 @@ public static class MealPlanTools
             updated = true,
             entry.Id,
             date = entry.Date.ToString("yyyy-MM-dd"),
+            forWeek = entry.IsWeekEntry ? true : (bool?)null,
+            endDate = entry.EndDate?.ToString("yyyy-MM-dd"),
             entry.EntryType,
             recipe = entry.Recipe?.Name,
             title = string.IsNullOrWhiteSpace(entry.Title) ? null : entry.Title,
@@ -139,6 +157,8 @@ public static class MealPlanTools
             title = string.IsNullOrWhiteSpace(entry.Title) ? null : entry.Title,
         });
     });
+
+    private static double? Scale(MealPlanEntry e) => e.RecipeScale is { } s && Math.Abs(s - 1) > 1e-9 ? s : null;
 
     private static string ParseEntryType(string value)
     {
