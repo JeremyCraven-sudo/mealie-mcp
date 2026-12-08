@@ -143,7 +143,8 @@ public class RecipeDiscoveryToolsTests
 
         var query = Uri.UnescapeDataString(handler.Requests.Single(r => r.PathAndQuery.StartsWith("/api/recipes/suggestions")).PathAndQuery);
         Assert.Contains("foods=f1&foods=f2", query);
-        Assert.Contains("maxMissingFoods=2", query);
+        Assert.Contains("maxMissingFoods=5", query);
+        Assert.Null(json["note"]);
 
         var suggestion = Assert.Single(json["suggestions"]!.AsArray())!;
         Assert.Equal("chili", suggestion["slug"]!.GetValue<string>());
@@ -152,5 +153,28 @@ public class RecipeDiscoveryToolsTests
         Assert.Equal(["margarine for butter"], suggestion["substitutions"]!.AsArray().Select(n => n!.GetValue<string>()));
         Assert.Null(suggestion["missingTools"]);
         Assert.Equal(["durian"], json["notInMealie"]!.AsArray().Select(n => n!.GetValue<string>()));
+    }
+
+    [Theory]
+    [InlineData(3, 3, "No recipe is missing 3 or fewer foods.", true)]
+    [InlineData(0, 0, "No recipe can be made with just these foods.", true)]
+    [InlineData(25, 20, "No recipe is missing 20 or fewer foods.", false)]
+    public async Task SuggestRecipes_WhenNothingMatches_SaysWhy(
+        int maxMissingFoods, int sent, string expected, bool suggestsHigherLimit)
+    {
+        var (client, handler) = TestMealie.Routed(req => req.Path() switch
+        {
+            "/api/foods" => """{"items":[{"id":"f1","name":"chicken breast"}]}""",
+            "/api/recipes/suggestions" => """{"items":[]}""",
+            _ => null,
+        });
+
+        var json = JsonNode.Parse(await RecipeDiscoveryTools.SuggestRecipes(client, ["chicken"], maxMissingFoods))!;
+
+        Assert.Contains($"maxMissingFoods={sent}&", handler.Requests.Single(r => r.PathAndQuery.StartsWith("/api/recipes/suggestions")).PathAndQuery);
+        Assert.Empty(json["suggestions"]!.AsArray());
+        var note = json["note"]!.GetValue<string>();
+        Assert.StartsWith(expected, note);
+        Assert.Equal(suggestsHigherLimit, note.Contains("marked on hand") && note.Contains("higher maxMissingFoods"));
     }
 }

@@ -24,9 +24,12 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
   next restart; until then it runs the old one, which works on v3.32.0 but shows no recipe times.
 - Live checks with the new build (read-only, from the user's terminal): the smoke test passes (24 tools);
   `get_recipe` shows times again; `find_recipes` (45 minutes or less, quickest first) found 6; `export_recipe_pdf`
-  saved a 129 KB PDF in about 3 seconds. `suggest_recipes` works, but at its default of 2 missing foods it found
-  nothing: Mealie counts staples like salt and oil as missing unless they're marked on hand, and the closest recipe
-  for "chicken, rice, onion, garlic" missed 4.
+  saved a 129 KB PDF in about 3 seconds. `suggest_recipes` found nothing at its first default of 2 missing foods:
+  Mealie counts staples like salt and oil as missing unless they're marked on hand, and the closest recipe for
+  "chicken, rice, onion, garlic" missed 4.
+- `suggest_recipes` fix (PR #5, with the user's OK): the default is now 5 missing foods, Mealie's own default, and an
+  empty result carries a `note` that staples count unless marked on hand and suggests a higher `maxMissingFoods`. On
+  the real data the default now finds a recipe for that query, and a limit of 2 returns the note.
 - New tools (PR #3): the user picked all four proposals plus "any other cool ones".
   - `find_recipes`: tags, categories, tools, foods used or avoided, total time, rating, favorites, not made lately.
   - `suggest_recipes`: what to make with the foods at hand (`/api/recipes/suggestions`).
@@ -37,7 +40,7 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
   - `export_recipe_pdf`: a recipe's PDF saved to a local folder, never overwriting (v3.32).
   - `get_recipe` shows each step's time when the recipe has one.
   - Tools that need a newer Mealie check `/api/app/about` and say which version they need.
-  - Unit tests: 90 pass. Full smoke: 90 of 90 checks on v3.28.0, 105 of 105 on v3.32.0, with
+  - Unit tests: 93 pass. Full smoke: 90 of 90 checks on v3.28.0, 105 of 105 on v3.32.0, with
     `scripts/throwaway-mealie/fake-ai.py` standing in for the AI provider.
 
 ## Left to do
@@ -45,9 +48,7 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 1. The user: quit Claude Desktop fully (tray icon too) and reopen it, so it starts the new build, then ask it for a
    recipe and this week's meal plan. Once that works, `publish/previous-2026-10-17/` can go (to roll back before
    then, move its three files back into `publish/` while Desktop is quit).
-2. `suggest_recipes`: proposed to the user, not built. Raise the default `maxMissingFoods` from 2 to 5, Mealie's own
-   default, and when nothing matches, say that staples count unless marked on hand and suggest a higher limit.
-3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
+2. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
    plan iCal feed (only reachable on the tailnet).
 
 ## Resuming the test setup

@@ -142,7 +142,8 @@ public static class RecipeDiscoveryTools
     public static Task<string> SuggestRecipes(
         MealieClient mealie,
         [Description("Foods at hand, e.g. [\"chicken\", \"rice\", \"broccoli\"].")] string[] foods,
-        [Description("Most missing foods a suggestion may need.")] int maxMissingFoods = 2,
+        [Description("Most missing foods a suggestion may need, up to 20. Staples like salt and oil count as missing " +
+                     "unless they're marked on hand in Mealie.")] int maxMissingFoods = 5,
         [Description("How many suggestions, up to 30.")] int limit = 10,
         CancellationToken ct = default) => Run(async () =>
     {
@@ -168,12 +169,14 @@ public static class RecipeDiscoveryTools
         }
 
         // Tools rarely get tracked in Mealie, so they don't limit suggestions; missing ones are reported instead.
+        var allowedMissing = Math.Clamp(maxMissingFoods, 0, 20);
         var items = await mealie.SuggestRecipesAsync(
-            foodIds.Distinct().ToList(), [], Math.Clamp(limit, 1, 30), Math.Clamp(maxMissingFoods, 0, 20),
+            foodIds.Distinct().ToList(), [], Math.Clamp(limit, 1, 30), allowedMissing,
             maxMissingTools: 20, includeOnHand: true, ct);
 
         return ToJson(new
         {
+            note = items.Count > 0 ? null : NothingSuggested(allowedMissing),
             suggestions = items.OfType<JsonObject>().Select(item => new
             {
                 slug = Str(item["recipe"], "slug"),
@@ -191,6 +194,21 @@ public static class RecipeDiscoveryTools
             notInMealie = notInMealie.Count > 0 ? notInMealie : null,
         });
     });
+
+    /// <summary>
+    /// Why suggest_recipes came back empty. Real recipes list staples (salt, oil, spices) that Mealie counts as
+    /// missing unless they're marked on hand, so a small limit often finds nothing.
+    /// </summary>
+    internal static string NothingSuggested(int allowedMissing)
+    {
+        var none = allowedMissing == 0
+            ? "No recipe can be made with just these foods."
+            : $"No recipe is missing {allowedMissing} or fewer foods.";
+        return allowedMissing < 20
+            ? $"{none} Mealie counts staples like salt, oil and spices as missing unless they're marked on hand in " +
+              "Mealie, so try a higher maxMissingFoods (up to 20)."
+            : $"{none} Only parsed ingredients are compared; see parse_recipe_ingredients.";
+    }
 
     /// <summary>
     /// Mealie foods whose names contain every word of <paramref name="name"/> (singular or plural), so "chicken"
