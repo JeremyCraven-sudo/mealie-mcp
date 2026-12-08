@@ -59,3 +59,15 @@ bash scripts/throwaway-mealie/smoke.sh 9932 /c/temp/mcp-test/MealieMcp.exe smoke
 
 The output ends with `FULL SMOKE OK (n checks)` or `FULL SMOKE FAILED (f of n checks)`. `--import-url` adds a check that
 imports a real recipe page.
+
+`import_recipe_from_file` needs an AI provider in Mealie. `fake-ai.py` stands in for one, with no API key and nothing
+leaving the machine: it answers the two steps every AI import needs from `Title:`, `Ingredient:` and `Step:` lines in the
+source, and turns down the optional steps, which Mealie then skips. Start it in WSL and pass its URL, as Mealie sees it:
+
+```bash
+python3 -I scripts/throwaway-mealie/fake-ai.py 9940 &      # in WSL
+bash scripts/throwaway-mealie/smoke.sh 9932 /c/temp/mcp-test/MealieMcp.exe smoke.txt --full --fake-ai http://127.0.0.1:9940/v1
+```
+
+With `--fake-ai`, the test adds a provider pointing there and makes it Mealie's text and image provider, then imports a
+photo and, on v3.32+, a PDF with a text file. Without it, the test only checks that the tool says what's missing.

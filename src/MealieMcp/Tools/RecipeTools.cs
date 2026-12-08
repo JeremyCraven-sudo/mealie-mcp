@@ -59,7 +59,8 @@ public static class RecipeTools
             ingredients = r.RecipeIngredient?.Select(i =>
                 string.IsNullOrWhiteSpace(i.Display) ? i.Note ?? i.OriginalText : i.Display),
             instructions = r.RecipeInstructions?.Select(s =>
-                string.IsNullOrWhiteSpace(s.Title) ? s.Text : $"{s.Title}: {s.Text}"),
+                (string.IsNullOrWhiteSpace(s.Title) ? s.Text : $"{s.Title}: {s.Text}") +
+                (s.DurationSeconds is > 0 ? $" ({RecipeTimes.Format(s.DurationSeconds.Value)})" : "")),
         });
     });
 

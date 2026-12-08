@@ -15,6 +15,12 @@ public sealed record Page<T>(
 
 public sealed record NamedRef(string? Id, string? Name, string? Slug);
 
+/// <summary>A tag, category or tool.</summary>
+public sealed record Organizer(string Id, string Name, string? Slug);
+
+/// <summary>A local file sent to Mealie's AI import.</summary>
+public sealed record UploadFile(string FileName, byte[] Bytes, string ContentType, bool IsImage);
+
 public sealed record RecipeSummary(
     string? Id,
     string Slug,
@@ -33,7 +39,8 @@ public sealed record RecipeSummary(
 
 public sealed record RecipeIngredient(string? Display, string? Note, string? Title, string? OriginalText);
 
-public sealed record RecipeStep(string? Title, string Text);
+/// <param name="DurationSeconds">v3.30+: how long the step takes, when the recipe says.</param>
+public sealed record RecipeStep(string? Title, string Text, int? DurationSeconds = null);
 
 /// <remarks>
 /// Mealie's "Cook Time" is <c>performTime</c>. The UI never used the separate <c>cookTime</c> field, which was

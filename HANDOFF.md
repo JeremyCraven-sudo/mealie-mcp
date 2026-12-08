@@ -1,54 +1,53 @@
 # Handoff: Mealie v3.28.0 → v3.32.0
 
-Where this round stands, so a later round can pick it up. Updated 2026-12-07.
+Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 
-## Done (branch `mealie-v3.32`, pushed, no PR yet)
+## Done
 
-- [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): what changed in Mealie v3.29.0 to v3.32.0 for the endpoints we call.
-- Fixes, with unit tests: recipe times (structured seconds), cook time (`performTime`), week meal plan entries, and
-  meal plan order. Unit tests: 45 pass.
-- New `--full` smoke mode, plus `scripts/` to run a throwaway Mealie in WSL ([docs/UPGRADING.md](docs/UPGRADING.md)).
-  The fixed build passes all 65 checks on v3.28.0 and all 71 on v3.32.0. The old build fails 8 checks on v3.32.0.
-- The upgrade migrations ran cleanly on a local copy of the Pi's 2026-12-07 backup. The copy is deleted.
+- Compatibility (PR #2, merged): [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists what changed in Mealie v3.29.0
+  to v3.32.0 for the endpoints we call. Fixed, with unit tests: recipe times (structured seconds), cook time
+  (`performTime`), week meal plan entries, and meal plan order. Added the `--full` smoke mode and `scripts/` to run a
+  throwaway Mealie in WSL ([docs/UPGRADING.md](docs/UPGRADING.md)). The upgrade migrations ran cleanly on a local
+  copy of the Pi's 2026-12-07 backup (since deleted).
+- Homelab PR #1 (branch `mealie-v3.32`, open): pins `pi4/mealie/compose.yaml` to v3.32.0 and adds the upgrade and
+  rollback runbook `pi4/mealie/UPGRADING.md`. **Merge it only once the Pi is upgraded, and upgrade the Pi only after
+  the user's go-ahead in chat.**
+- New tools (PR #3): the user picked all four proposals plus "any other cool ones".
+  - `find_recipes`: tags, categories, tools, foods used or avoided, total time, rating, favorites, not made lately.
+  - `suggest_recipes`: what to make with the foods at hand (`/api/recipes/suggestions`).
+  - `add_meal_plan_entry` / `update_meal_plan_entry`: `forWeek` and `scale`.
+  - `add_meal_plan_to_shopping_list`: every planned recipe in a date range, once each at its total scale.
+  - `reorder_meal_plan_entries`: order within a day or week (v3.32).
+  - `import_recipe_from_file`: PDF, Word, ODT, RTF, text, Markdown or HTML (v3.32), or photos, via Mealie's AI import.
+  - `export_recipe_pdf`: a recipe's PDF saved to a local folder, never overwriting (v3.32).
+  - `get_recipe` shows each step's time when the recipe has one.
+  - Tools that need a newer Mealie check `/api/app/about` and say which version they need.
+  - Unit tests: 90 pass. Full smoke: 90 of 90 checks on v3.28.0, 105 of 105 on v3.32.0, with
+    `scripts/throwaway-mealie/fake-ai.py` standing in for the AI provider.
 
 ## Left to do
 
-1. Open the PR for `mealie-v3.32`, get CI green, and merge it (no auto-merge).
-2. Homelab repo: on a new branch, in a separate worktree so the main checkout stays on `main` (another session has a
-   worktree there on `homelab-mcp-access`):
-   - Bump `pi4/mealie/compose.yaml` to `ghcr.io/mealie-recipes/mealie:v3.32.0`.
-   - Write a short runbook in `pi4/mealie/UPGRADING.md`:
-     - Run `sudo pi4-backup` first.
-     - Copy the compose file to `pi4:~/mealie/compose.yaml`, then run `sudo docker compose pull` and
-       `sudo docker compose up -d`.
-     - Check the logs for "Converted N recipe times" and check memory against the 1000M limit.
-     - Republish `publish/MealieMcp.exe` from the merged code (quit Claude Desktop first). Then check
-       `get_recipe` times and `get_meal_plan` through the MCP.
-     - Rollback: run `docker compose down`, restore `mealie.db` from the pre-upgrade backup ("Restore only Mealie" in
-       `pi4/RESTORE.md`), pin `v3.28.0`, and bring it back up. The migrations are one-way, and changes made after
-       the upgrade are lost.
-   - **Do not upgrade the live Pi without the user's go-ahead in chat.**
-3. Ask the user which new tools to build (2 to 4), then build those with unit tests and smoke checks (add them to
-   `FullSmoke.ExpectedTools`):
-   - A. `import_recipe_from_file`: import a PDF, Word, ODT or text file, or a photo, through `/api/recipes/create/ai`.
-     This needs an AI provider set up in Mealie.
-   - B. `reorder_meal_plan_entries`: save the order of a day's entries (`PUT /api/households/mealplans/reorder`). The
-     call must list every entry of the day.
-   - C. `find_recipes`: filter by tags, categories, tools, foods to include or exclude, maximum total time, minimum
-     rating, favorites, or recipes not made in N days (`queryFilter`).
-   - D. Week and servings planning: `forWeek` and `scale` on add and update, and `add_meal_plan_to_shopping_list` to
-     add every planned recipe in a date range at its scale.
-4. Clean up WSL `/root/mealie-smoke` when testing is finished.
+1. With the user's go-ahead only: upgrade the Pi with the homelab runbook, republish `publish/MealieMcp.exe` from
+   `main` (quit Claude Desktop first), check the tools against the real data, then merge homelab PR #1.
+   Republishing is also safe before the upgrade: on v3.28 the new tools do what that version allows and say
+   what needs a newer one.
+2. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
+   plan iCal feed (only reachable on the tailnet).
 
 ## Resuming the test setup
 
 WSL (Ubuntu) has `/root/mealie-smoke/v3.28.0` and `/root/mealie-smoke/v3.32.0`, unpacked images with throwaway data.
 The tokens are in `token-9928` and `token-9932`. The v3.32.0 data is v3.28.0 smoke data after the upgrade; fresh
-v3.32.0 data is in `rootfs/app/data.fresh`. Start a server with `scripts/throwaway-mealie/run-mealie.sh <dir> <port>`.
-Test it with `scripts/throwaway-mealie/smoke.sh` (see docs/UPGRADING.md).
+v3.32.0 data is in `rootfs/app/data.fresh`. Both now have a "MCP smoke fake AI" provider pointing at
+`http://127.0.0.1:9940/v1`. Start a server with `scripts/throwaway-mealie/run-mealie.sh <dir> <port>` and the fake AI
+with `python3 -I scripts/throwaway-mealie/fake-ai.py 9940`. Test with `scripts/throwaway-mealie/smoke.sh` (see
+docs/UPGRADING.md). Delete `/root/mealie-smoke` when it's no longer needed (about 3 GiB).
 
 Gotchas:
 
 - Publish test builds outside `publish/`, because Claude Desktop runs `publish/MealieMcp.exe`.
 - From Git Bash, use `wsl.exe -d Ubuntu --exec bash -c '...'`, not `wsl.exe -- ...`, which re-expands `$VARS`.
-- Keep `/mnt/c/...` and `/root/...` paths inside that quoted string. Git Bash rewrites bare path arguments.
+- Keep `/mnt/c/...` and `/root/...` paths inside that quoted string, or set `MSYS_NO_PATHCONV=1`: Git Bash rewrites
+  bare path arguments.
+- Processes started in WSL die when the `wsl.exe` that started them exits, and when the app restarts. Run servers as
+  background tasks and check they still answer before a smoke run.

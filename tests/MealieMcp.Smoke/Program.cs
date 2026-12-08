@@ -3,8 +3,9 @@
 // against the real Mealie instance. Usage: MealieMcp.Smoke <path-to-MealieMcp.exe> [--write]
 // --write also exercises the additive tools on a "Food Lion" list: it adds two test items and
 // checks them off (nothing is deleted; clear checked items in Mealie afterwards if you like).
-// --full [--import-url <url>] calls every tool, destructive ones included, against a local
-// throwaway Mealie only (see FullSmoke.cs and docs/UPGRADING.md).
+// --full [--import-url <url>] [--fake-ai <url>] calls every tool, destructive ones included, against a
+// local throwaway Mealie only (see FullSmoke.cs and docs/UPGRADING.md). --fake-ai points Mealie's AI
+// provider at scripts/throwaway-mealie/fake-ai.py (its URL as Mealie sees it) to test file imports.
 using System.Text.Json;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
@@ -12,7 +13,7 @@ using ModelContextProtocol.Protocol;
 // --call <tool> [json-args] calls one tool, prints its full result, and exits.
 var write = args.Contains("--write");
 var full = args.Contains("--full");
-string? callTool = null, callArgs = null, importUrl = null;
+string? callTool = null, callArgs = null, importUrl = null, fakeAiUrl = null;
 var callAt = Array.IndexOf(args, "--call");
 if (callAt >= 0 && callAt + 1 < args.Length)
 {
@@ -28,10 +29,17 @@ if (importAt >= 0 && importAt + 1 < args.Length)
     args = [.. args[..importAt], .. args[(importAt + 2)..]];
 }
 
+var fakeAiAt = Array.IndexOf(args, "--fake-ai");
+if (fakeAiAt >= 0 && fakeAiAt + 1 < args.Length)
+{
+    fakeAiUrl = args[fakeAiAt + 1];
+    args = [.. args[..fakeAiAt], .. args[(fakeAiAt + 2)..]];
+}
+
 args = args.Where(a => a is not ("--write" or "--full")).ToArray();
 if (args.Length != 1 || !File.Exists(args[0]))
 {
-    Console.Error.WriteLine("Usage: MealieMcp.Smoke <path-to-MealieMcp.exe> [--write | --full [--import-url <url>]] [--call <tool> [json-args]]");
+    Console.Error.WriteLine("Usage: MealieMcp.Smoke <path-to-MealieMcp.exe> [--write | --full [--import-url <url>] [--fake-ai <url>]] [--call <tool> [json-args]]");
     return 2;
 }
 
@@ -75,7 +83,7 @@ foreach (var tool in tools.OrderBy(t => t.Name))
 
 if (full)
 {
-    return await FullSmoke.RunAsync(client, importUrl);
+    return await FullSmoke.RunAsync(client, importUrl, fakeAiUrl);
 }
 
 var failures = 0;

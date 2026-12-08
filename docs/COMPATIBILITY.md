@@ -67,13 +67,24 @@ gets text times, as the UI saved them then; on v3.32.0 it gets structured ones.
   now edited in the app. The Pi's compose file sets none of these.
 - Mealie now listens on IPv4 and IPv6 (#8569, v3.30.0). The published port works as before.
 
-## New API worth building on
+## New API, and the tools built on it
 
 - `PUT /api/households/mealplans/reorder` (#8749) saves the order of a day's entries. Each call must list every entry
-  of the day and meal it touches, or it fails with a 409.
+  of the day and meal it touches, or it fails with a 409. Used by `reorder_meal_plan_entries`, which fills in the rest.
 - `POST /api/recipes/create/ai` accepts documents (PDF, Word, ODT, text) as well as images (#8536). It needs an AI
-  provider set up in Mealie.
+  provider set up in Mealie. Used by `import_recipe_from_file`. Mealie reads an upload's type from its file name, so the
+  tool sends names in ASCII ("Crêpes.pdf" goes up as "Crepes.pdf").
 - Recipe query filters can use `total_time_seconds`, relative dates such as `$NOW-14d`, and fields such as `tags.id`,
-  `tools.id`, `recipe_ingredient.food.id`, `rating`, `last_made` and `favorited_by.id` (#9290, #9327).
-- Week entries and `recipeScale` on meal plan entries can be set when an entry is created (#8836, #8701).
-- Also new: recipe and cookbook PDF export, a meal plan iCal feed, merging labels and tools, and AI prompt overrides.
+  `tools.id`, `recipe_ingredient.food.id`, `rating`, `last_made` and `favorited_by.id` (#9290, #9327). Used by
+  `find_recipes`. Checked on v3.32: `NOT IN` on food IDs leaves out recipes that use any of them; `last_made IS NULL`
+  matches nothing (recipes never made carry an old default date), so "not made lately" is
+  `(last_made IS NULL OR last_made < "date")`; `orderBy=random` needs a `paginationSeed`.
+- Week entries and `recipeScale` on meal plan entries can be set when an entry is created (#8836, #8701). Used by
+  `add_meal_plan_entry`, `update_meal_plan_entry` and `add_meal_plan_to_shopping_list`. A week starts on the
+  household's `firstDayOfWeek` (Sunday by default).
+- Recipe PDF export (`GET /api/recipes/{slug}/exports/pdf`, v3.32). Used by `export_recipe_pdf`.
+- `GET /api/recipes/suggestions` predates v3.28; `suggest_recipes` uses it.
+- Also new, not used yet: cookbook PDF export, a meal plan iCal feed, merging labels and tools, and AI prompt overrides.
+
+The tools check the server's version (`/api/app/about`) before using a newer feature and say which release it needs,
+so they keep working, with less, against v3.28. The full smoke test passes on v3.28.0 (90 checks) and v3.32.0 (105).
