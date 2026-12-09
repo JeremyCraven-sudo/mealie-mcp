@@ -2,7 +2,7 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 
-Everything from this round is merged into `main`: mealie-mcp PRs #2 to #9 and this HANDOFF update, and homelab PR #1.
+Everything from this round is merged into `main`: mealie-mcp PRs #2 to #11 and this HANDOFF update, and homelab PR #1.
 No PRs are open.
 
 ## Done
@@ -27,8 +27,9 @@ No PRs are open.
   starts the new build on its next restart.
   - The user restarted Desktop on 2026-12-08 at 19:17, so it runs the build of PR #6 (3ee1f79). Through its
     connector, `get_meal_plan` and `suggest_recipes` work.
-  - `publish/` now holds the build of `main` after PR #9 (95e35c6), and the 3ee1f79 files are in
-    `publish/previous-3ee1f79/`. The read-only smoke passes on those exact files (25 tools).
+  - `publish/` now holds the build of `main` after PR #11 (ee7dd6c). The PR #9 files (95e35c6) are in
+    `publish/previous-95e35c6/`, and the 3ee1f79 files that Desktop still runs are in `publish/previous-3ee1f79/`.
+    The read-only smoke passes on the `publish/` files (25 tools).
   - The October build in `publish/previous-2026-10-17/` is no longer used.
 - Live checks with the new build (read-only, from the user's terminal): the smoke test passes (24 tools);
   `get_recipe` shows times again; `find_recipes` (45 minutes or less, quickest first) found 6; `export_recipe_pdf`
@@ -65,7 +66,7 @@ No PRs are open.
   - 143 lines in 14 recipes now link to foods Mealie already had, and every line matched the read-only preview. No
     foods or units were created (still 600 foods). Read back from the API, 165 of the 212 lines are linked.
   - 47 lines stay text. 40 name a food Mealie doesn't have, mostly a variant ("ground cumin", "dried oregano",
-    "pork butt"), and the parser was unsure of 7.
+    "pork butt"), and the parser was unsure of 7. 38 of them were linked later (see "Variant lines linked" below).
   - Each recipe as it was is in `TestResults/live-check/out/before-link-2026-12-08_190741/` (gitignored). To undo
     one, PATCH `api/recipes/<slug>` with that file's `recipeIngredient`. Restoring the backup also works, but loses
     later changes.
@@ -73,8 +74,8 @@ No PRs are open.
     recipes. Slow Cooker Pulled Pork misses brown sugar and pork butt. One Pot Chicken and Rice misses vegetable
     broth, parsley, dried oregano and cooking oil.
   - Allowing 20 missing, 18 recipes qualify instead of 6.
-  - Variants of on-hand spices still count as missing, because their lines aren't linked. So does water, which is a
-    food but isn't on hand.
+  - Variants of on-hand spices still count as missing, because their lines aren't linked (until the second linking
+    below). So does water, which is a food but isn't on hand.
   - Adding a whole recipe to a shopping list should now leave its on-hand spices off: 6 of the 7 spice lines in One
     Pot Chicken and Rice (all but dried oregano). Not tried, so the lists stay as they were.
 - **Suggestions ranked by the named foods (PR #9, merged as 95e35c6, with the user's OK).** After the linking, Slow
@@ -86,6 +87,31 @@ No PRs are open.
   - Live, read-only: at the default of 5 missing, One Pot Chicken and Rice (chicken, onion, rice) now comes before
     the pulled pork. Allowing 20 missing, the five recipes that use three of the foods come first, and Ribs & Mac is
     11th of 18.
+- **Variant lines linked to existing foods (PR #11, merged as ee7dd6c), with the user's OK** ("Yes, link them", to
+  linking the remaining text lines to foods Mealie already has, like "ground cumin" to cumin).
+  - `parse_recipe_ingredients` takes `useFoods`, which maps the food name the parser reads to an existing food. When
+    the existing food's whole name is inside the parsed one, the extra words go in the note ("ground cumin" becomes
+    cumin with the note "ground"). Only the foods a recipe's lines need are looked up, and an unknown one fails the
+    call before anything is saved. Nothing is created.
+  - Unit tests: 136 pass. Full smoke: 119 of 119 checks on v3.32.0, 104 of 104 on v3.28.0.
+  - After backup `pi4-2026-12-08_2238.tar.gz`, `apply-link.ps1 -UseFoods use-foods.json` linked 38 lines in 14
+    recipes, using the `publish/` build. Every recipe matched the read-only preview, and no foods were created
+    (still 600, 54 on hand). Read back from the API, 203 of the 212 lines are linked, and a fresh preview finds
+    nothing left to link.
+  - Compared with the copy taken just before, only those 38 lines changed, each keeping its text in
+    `originalText`. Mealie also gave the 14 saved recipes' steps new ids, as it does on every save; the steps' text
+    and ingredient references are unchanged.
+  - The 34 choices are in `TestResults/live-check/use-foods.json` (gitignored). Worth knowing: cooking oil went to
+    Neutral oil (three other recipes use it), tortillas to flour tortilla (as in the quesadillas), stone ground
+    mustard to wholegrain mustard, and pork butt to pork shoulder.
+  - 9 lines stay text. Anaheim green chilis, chili sauce, coconut aminos, frozen vegetables, hamburger buns and
+    pepper jack have no matching food. Canned diced tomatoes would lose "diced" as canned tomato and mean fresh as
+    tomato, "3 racks spareribs" would read "3 pork rib", and the parser was unsure of the sriracha line.
+  - Each recipe as it was is in `TestResults/live-check/out/before-link-2026-12-08_223821/`; undo one as above.
+  - Afterwards, read-only, for "chicken, rice, onion, garlic" at the default of 5 missing: One Pot Chicken and Rice
+    misses 3 (Neutral oil, vegetable broth, parsley; its oregano is on hand now), and Slow Cooker Pulled Pork misses
+    pork shoulder and brown sugar. Allowing 20 missing, the chili, quesadillas, Korean beef bowls and kielbasa each
+    miss 1 or 2 fewer, because their spice lines now link to foods on hand.
 - New tools (PR #3): the user picked all four proposals plus "any other cool ones".
   - `find_recipes`: tags, categories, tools, foods used or avoided, total time, rating, favorites, not made lately.
   - `suggest_recipes`: what to make with the foods at hand (`/api/recipes/suggestions`).
@@ -101,15 +127,14 @@ No PRs are open.
 
 ## Left to do
 
-1. The user: quit Claude Desktop fully (tray icon too) and reopen it once more, so it starts the PR #9 build, then
-   ask it for suggestions. Once that works, `publish/previous-3ee1f79/` and `publish/previous-2026-10-17/` can go.
-   To roll back before then, move the three files from `publish/previous-3ee1f79/` back into `publish/` while Desktop
-   is quit.
+1. The user: quit Claude Desktop fully (tray icon too) and reopen it once more, so it starts the PR #11 build, then
+   ask it for suggestions. Once that works, `publish/previous-95e35c6/`, `publish/previous-3ee1f79/` and
+   `publish/previous-2026-10-17/` can go. To roll back before then, move the three files from
+   `publish/previous-95e35c6/` back into `publish/` while Desktop is quit.
 2. Maybe, if the user wants:
-   - Link the 40 variant lines. One way is to add each variant as an alias of the existing food ("ground cumin" for
-     cumin), check on a throwaway Mealie that the parser then matches the alias, and run the link scripts again.
-     About a third of the 36 names are really new foods ("hamburger buns", "coconut aminos"). For those,
-     `parse_recipe_ingredients` can create the food.
+   - The 9 lines still text. Six name foods Mealie doesn't have ("hamburger buns", "coconut aminos", "pepper jack");
+     `parse_recipe_ingredients` can create those (`createFoods=true`). The other three need a call each: canned diced
+     tomatoes, "3 racks spareribs" and the sriracha line.
    - Mark more staples on hand: oil, butter, flour, sugar, milk, eggs, broth, water.
 3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
    plan iCal feed (only reachable on the tailnet).
@@ -125,11 +150,15 @@ docs/UPGRADING.md). Delete `/root/mealie-smoke` when it's no longer needed (abou
 
 `TestResults/live-check/` (gitignored) has the scripts used against the real Mealie. All but one are read-only:
 - `read-foods.ps1` lists the foods with their on-hand state, and each recipe's linked and unlinked lines.
-- `preview-parse.ps1 [-MatchesOnly]` previews every slug in `slugs.txt` with the test build in `C:\temp\mcp-test`.
+- `preview-parse.ps1 [-MatchesOnly | -UseFoods <file>] [-Exe <path>] [-Name <folder>]` previews every slug in
+  `slugs.txt`, by default with the test build in `C:\temp\mcp-test`. `-UseFoods use-foods.json` previews with the
+  34 name-to-food choices and `createFoods=false`.
 - `snapshot-recipes.ps1` saves each recipe in `slugs.txt` as Mealie returns it, in a new
   `out/before-link-<date>_<time>/` folder.
-- `apply-link.ps1 -Snapshot <that folder>` **writes to Mealie**. It links the lines that match an existing food
-  (`createFoods=false`) using the `publish/` build. It refuses a snapshot over an hour old.
+- `apply-link.ps1 -Snapshot <that folder> [-UseFoods <file> -Preview <folder>]` **writes to Mealie**. It links the
+  lines that match an existing food (`createFoods=false`) using the `publish/` build, and refuses a snapshot over an
+  hour old. With `-UseFoods` it also links the names in that file, and stops if a recipe's saved lines differ from
+  the preview in `-Preview`.
 - `check-after-link.ps1` previews every recipe again and runs `suggest_recipes` with `suggest-default.json` and
   `suggest-20.json`.
 - `suggest-check.ps1 [-Exe <path>] [-Name <folder>]` runs `suggest_recipes` with those two files and prints the
@@ -145,6 +174,9 @@ Gotchas:
   `publish/` (renaming a running exe or DLL works, overwriting it doesn't), then copy the new ones in. Only do this
   when the dependency DLLs are identical; otherwise the running server could load a mismatched one. Otherwise quit
   Desktop and `dotnet publish src/MealieMcp -c Release -o publish`.
+- Saving a recipe through the API gives its steps new ids (text and ingredient references stay). Nothing here refers
+  to step ids, but compare steps without them.
+- The terminal panel can show a run's output minutes late. The files a script writes have the real times.
 - From Git Bash, use `wsl.exe -d Ubuntu --exec bash -c '...'`, not `wsl.exe -- ...`, which re-expands `$VARS`.
 - Keep `/mnt/c/...` and `/root/...` paths inside that quoted string, or set `MSYS_NO_PATHCONV=1`: Git Bash rewrites
   bare path arguments.
