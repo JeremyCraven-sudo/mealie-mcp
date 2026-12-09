@@ -14,7 +14,7 @@ It works with Mealie v3.28.0 through v3.32.0; [docs/COMPATIBILITY.md](docs/COMPA
 |---|---|---|
 | `search_recipes` | read | Search recipes by text; returns slugs |
 | `find_recipes` | read | Find recipes by tags, categories, tools, foods used or avoided, total time, rating, favorites, or not made lately |
-| `suggest_recipes` | read | What to make with the foods at hand, fewest missing ingredients first: which of them each recipe uses, everything else it needs, and substitutions |
+| `suggest_recipes` | read | What to make with the foods at hand, recipes using the most of them first: which of them each recipe uses, everything else it needs, and substitutions |
 | `get_recipe` | read | Ingredients and instructions for a recipe, with each step's time when the recipe gives one |
 | `import_recipe_from_url` | write | Scrape a recipe page into Mealie; warns if the page had no recipe |
 | `import_recipe_from_file` | write | Import a recipe from PDF, Word, text or HTML files, or photos of a recipe card, with Mealie's AI |

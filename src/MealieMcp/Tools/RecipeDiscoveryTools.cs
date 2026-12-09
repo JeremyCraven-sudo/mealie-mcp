@@ -135,12 +135,13 @@ public static class RecipeDiscoveryTools
     });
 
     [McpServerTool(Name = "suggest_recipes", Title = "Suggest recipes from what's on hand", ReadOnly = true, Idempotent = true, OpenWorld = false)]
-    [Description("Suggests recipes to make with the foods at hand, fewest missing ingredients first, e.g. \"what can I " +
-                 "make with chicken, rice and broccoli?\". Foods marked on hand in Mealie count too (see " +
-                 "set_food_on_hand). Each suggestion lists which of the foods it uses, every ingredient still missing, " +
-                 "substitutions Mealie knows, and missing tools. A food covers kinds of it (\"chicken\": chicken breast, " +
-                 "rotisserie chicken) but not things made from it (chicken broth). A recipe needs at least one " +
-                 "ingredient linked to a food to be suggested (see parse_recipe_ingredients).")]
+    [Description("Suggests recipes to make with the foods at hand, e.g. \"what can I make with chicken, rice and " +
+                 "broccoli?\". Recipes that use more of those foods come first, then those missing the fewest " +
+                 "ingredients. Foods marked on hand in Mealie (see set_food_on_hand) don't count as missing. Each " +
+                 "suggestion lists which of the foods it uses, every ingredient still missing, substitutions Mealie " +
+                 "knows, and missing tools. A food covers kinds of it (\"chicken\": chicken breast, rotisserie " +
+                 "chicken) but not things made from it (chicken broth). A recipe needs at least one ingredient " +
+                 "linked to a food to be suggested (see parse_recipe_ingredients).")]
     public static Task<string> SuggestRecipes(
         MealieClient mealie,
         [Description("Foods at hand, e.g. [\"chicken\", \"rice\", \"broccoli\"].")] string[] foods,
@@ -151,6 +152,8 @@ public static class RecipeDiscoveryTools
     {
         var names = Clean(foods);
         var mine = new Dictionary<string, string>();
+        // Which of the foods asked about each matching Mealie food is ("chicken" for chicken thigh).
+        var askedFor = new Dictionary<string, List<string>>();
         var foodsMatched = new Dictionary<string, IReadOnlyList<string>>();
         var notInMealie = new List<string>();
         foreach (var name in names)
@@ -166,6 +169,12 @@ public static class RecipeDiscoveryTools
             foreach (var (id, food) in matches)
             {
                 mine.TryAdd(id, food);
+                if (!askedFor.TryGetValue(id, out var asked))
+                {
+                    askedFor[id] = asked = [];
+                }
+
+                AddOnce(asked, name);
             }
         }
 
@@ -186,16 +195,18 @@ public static class RecipeDiscoveryTools
             .Where(item => Str(item["recipe"], "slug") is not null)
             .ToList();
         var recipes = await GetRecipesAsync(mealie, candidates.Select(item => Str(item["recipe"], "slug")!), ct);
-        var lines = await ReadUnlinkedLinesAsync(mealie, recipes.Values.SelectMany(UnlinkedLines), mine, names, ct);
+        var lines = await ReadUnlinkedLinesAsync(mealie, recipes.Values.SelectMany(UnlinkedLines), mine, askedFor, names, ct);
 
         var suggestions = candidates
             .Select((item, order) =>
             {
                 var recipe = recipes[Str(item["recipe"], "slug")!];
                 var uses = new List<string>();
+                var usesAsked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var food in LinkedFoods(recipe).Where(f => mine.ContainsKey(f.Id)))
                 {
                     AddOnce(uses, food.Name);
+                    usesAsked.UnionWith(askedFor[food.Id]);
                 }
 
                 var missing = Names(item["missingFoods"]);
@@ -206,6 +217,7 @@ public static class RecipeDiscoveryTools
                     {
                         case LineKind.Uses:
                             AddOnce(uses, line.Name);
+                            usesAsked.UnionWith(line.AskedFor);
                             break;
                         case LineKind.Missing:
                             AddOnce(missing, line.Name);
@@ -213,10 +225,13 @@ public static class RecipeDiscoveryTools
                     }
                 }
 
-                return (item, order, uses, missing, readAsText: unlinked.Count > 0);
+                return (item, order, uses, usesAsked: usesAsked.Count, missing, readAsText: unlinked.Count > 0);
             })
             .Where(s => s.missing.Count <= allowedMissing)
-            .OrderBy(s => s.missing.Count).ThenByDescending(s => s.uses.Count).ThenBy(s => s.order)
+            // Recipes using more of the foods asked about come first, so "chicken, rice, onion, garlic" puts chicken
+            // and rice ahead of a pulled pork that shares only the onion and garlic, even if it misses fewer foods.
+            .OrderByDescending(s => s.usesAsked).ThenBy(s => s.missing.Count).ThenByDescending(s => s.uses.Count)
+            .ThenBy(s => s.order)
             .Take(wanted)
             .ToList();
 
@@ -306,7 +321,8 @@ public static class RecipeDiscoveryTools
         Missing,
     }
 
-    private sealed record Line(LineKind Kind, string Name);
+    /// <param name="AskedFor">For a line that uses one of the foods at hand, which of the foods asked about it is.</param>
+    private sealed record Line(LineKind Kind, string Name, IReadOnlyList<string> AskedFor);
 
     /// <summary>
     /// What each ingredient line without a food means for the foods at hand. Mealie's parser, which saves nothing,
@@ -315,7 +331,7 @@ public static class RecipeDiscoveryTools
     /// </summary>
     private static async Task<Dictionary<string, Line>> ReadUnlinkedLinesAsync(
         MealieClient mealie, IEnumerable<string> lines, IReadOnlyDictionary<string, string> mine,
-        IReadOnlyList<string> names, CancellationToken ct)
+        IReadOnlyDictionary<string, List<string>> askedFor, IReadOnlyList<string> names, CancellationToken ct)
     {
         var texts = lines.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var result = new Dictionary<string, Line>(StringComparer.OrdinalIgnoreCase);
@@ -344,13 +360,14 @@ public static class RecipeDiscoveryTools
             var foodName = Str(food, "name");
             var said = foodName ?? texts[i];
             result[texts[i]] =
-                Str(food, "id") is { } id && mine.TryGetValue(id, out var myFood) ? new Line(LineKind.Uses, myFood)
+                Str(food, "id") is { } id && mine.TryGetValue(id, out var myFood)
+                    ? new Line(LineKind.Uses, myFood, askedFor[id])
                 : names.FirstOrDefault(n => ContainsWords(said, n) && !IsMadeFrom(said, n)) is { } name
-                    ? new Line(LineKind.Uses, foodName ?? name)
+                    ? new Line(LineKind.Uses, foodName ?? name, [name])
                 : household is not null && food?["householdsWithIngredientFood"] is JsonArray households
                                         && households.Any(h => h?.GetValue<string>() == household)
-                    ? new Line(LineKind.OnHand, said)
-                : new Line(LineKind.Missing, foodName ?? Truncate(texts[i], 60)!);
+                    ? new Line(LineKind.OnHand, said, [])
+                : new Line(LineKind.Missing, foodName ?? Truncate(texts[i], 60)!, []);
         }
 
         return result;
