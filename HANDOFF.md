@@ -2,6 +2,9 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 
+Everything from this round is merged into `main`: mealie-mcp PRs #2 to #9 and this HANDOFF update, and homelab PR #1.
+No PRs are open.
+
 ## Done
 
 - Compatibility (PR #2, merged): [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) lists what changed in Mealie v3.29.0
@@ -18,11 +21,15 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
   - 14 migrations, no errors: 40 recipe times converted, 2 empty ones cleared, no cook times to move. Same row
     counts afterwards, `integrity_check` ok. Memory: 332 MiB after start, 457 MiB after a PDF export (limit 1000M).
   - Rollback is in the runbook; it needs that backup and loses changes made since.
-- **Claude Desktop's build is republished from `main`**, without quitting Desktop: only `MealieMcp.exe`, `.dll` and
-  `.pdb` differed from the old build (the other 35 files are identical), and Windows lets you rename a running exe
-  but not overwrite it. The old three are in `publish/previous-2026-10-17/`. Desktop starts the new build on its
-  next restart; until then it runs the old one, which works on v3.32.0 but shows no recipe times. `publish/` now
-  holds the build of `main` after PR #6 (3ee1f79). The read-only smoke passes on those exact files (25 tools).
+- **Claude Desktop's build is republished from `main`** without quitting Desktop. Windows lets you rename a running
+  exe but not overwrite it, and only `MealieMcp.exe`, `.dll` and `.pdb` change between builds (the other 35 files are
+  identical). So the running three move into a `publish/previous-…/` folder and the new ones are copied in. Desktop
+  starts the new build on its next restart.
+  - The user restarted Desktop on 2026-12-08 at 19:17, so it runs the build of PR #6 (3ee1f79). Through its
+    connector, `get_meal_plan` and `suggest_recipes` work.
+  - `publish/` now holds the build of `main` after PR #9 (95e35c6), and the 3ee1f79 files are in
+    `publish/previous-3ee1f79/`. The read-only smoke passes on those exact files (25 tools).
+  - The October build in `publish/previous-2026-10-17/` is no longer used.
 - Live checks with the new build (read-only, from the user's terminal): the smoke test passes (24 tools);
   `get_recipe` shows times again; `find_recipes` (45 minutes or less, quickest first) found 6; `export_recipe_pdf`
   saved a 129 KB PDF in about 3 seconds. `suggest_recipes` found nothing at its first default of 2 missing foods:
@@ -70,6 +77,15 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
     food but isn't on hand.
   - Adding a whole recipe to a shopping list should now leave its on-hand spices off: 6 of the 7 spice lines in One
     Pot Chicken and Rice (all but dried oregano). Not tried, so the lists stay as they were.
+- **Suggestions ranked by the named foods (PR #9, merged as 95e35c6, with the user's OK).** After the linking, Slow
+  Cooker Pulled Pork came first for "chicken, rice, onion, garlic". It missed only 2 foods, but it shared just the
+  onion and garlic, and one of the missing foods was the pork.
+  - Suggestions are now ordered by how many of the named foods each recipe uses, then by fewest missing. Linked lines
+    and lines read from their text both count ("long-grain white rice" counts as rice).
+  - Unit tests: 126 pass. Full smoke: 117 of 117 checks on v3.32.0, 102 of 102 on v3.28.0.
+  - Live, read-only: at the default of 5 missing, One Pot Chicken and Rice (chicken, onion, rice) now comes before
+    the pulled pork. Allowing 20 missing, the five recipes that use three of the foods come first, and Ribs & Mac is
+    11th of 18.
 - New tools (PR #3): the user picked all four proposals plus "any other cool ones".
   - `find_recipes`: tags, categories, tools, foods used or avoided, total time, rating, favorites, not made lately.
   - `suggest_recipes`: what to make with the foods at hand (`/api/recipes/suggestions`).
@@ -85,16 +101,15 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 
 ## Left to do
 
-1. The user: quit Claude Desktop fully (tray icon too) and reopen it, so it starts the new build, then ask it for a
-   recipe and this week's meal plan. Once that works, `publish/previous-2026-10-17/` can go (to roll back before
-   then, move its three files back into `publish/` while Desktop is quit).
+1. The user: quit Claude Desktop fully (tray icon too) and reopen it once more, so it starts the PR #9 build, then
+   ask it for suggestions. Once that works, `publish/previous-3ee1f79/` and `publish/previous-2026-10-17/` can go.
+   To roll back before then, move the three files from `publish/previous-3ee1f79/` back into `publish/` while Desktop
+   is quit.
 2. Maybe, if the user wants:
    - Link the 40 variant lines. One way is to add each variant as an alias of the existing food ("ground cumin" for
      cumin), check on a throwaway Mealie that the parser then matches the alias, and run the link scripts again.
      About a third of the 36 names are really new foods ("hamburger buns", "coconut aminos"). For those,
      `parse_recipe_ingredients` can create the food.
-   - Rank suggestions by how many of the named foods a recipe uses. Today Slow Cooker Pulled Pork comes first for
-     "chicken, rice, onion, garlic", because it misses only 2 foods, and one of them is the pork.
    - Mark more staples on hand: oil, butter, flour, sugar, milk, eggs, broth, water.
 3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
    plan iCal feed (only reachable on the tailnet).
@@ -117,6 +132,8 @@ docs/UPGRADING.md). Delete `/root/mealie-smoke` when it's no longer needed (abou
   (`createFoods=false`) using the `publish/` build. It refuses a snapshot over an hour old.
 - `check-after-link.ps1` previews every recipe again and runs `suggest_recipes` with `suggest-default.json` and
   `suggest-20.json`.
+- `suggest-check.ps1 [-Exe <path>] [-Name <folder>]` runs `suggest_recipes` with those two files and prints the
+  order. By default it uses the test build in `C:\temp\mcp-test` and saves to `out/suggest-test/`.
 
 Run them in the user's terminal, where the real token is set. That shell won't run scripts directly, so use
 `powershell -NoProfile -ExecutionPolicy Bypass -File <script>`. They never print the token.
