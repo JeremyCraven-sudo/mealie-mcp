@@ -250,6 +250,55 @@ public class RecipeDiscoveryToolsTests
         Assert.Contains("read from their text (Chicken Pilaf, Ribs and Mac)", json["note"]!.GetValue<string>());
     }
 
+    /// <summary>
+    /// Mealie lists the pulled pork first because it misses the fewest foods, but it shares only the onion and garlic
+    /// with "chicken, rice, onion, garlic", while the chicken and rice uses three of them (its rice from the text).
+    /// </summary>
+    [Fact]
+    public async Task SuggestRecipes_PutsRecipesUsingMoreOfTheFoodsFirst()
+    {
+        var (client, _) = TestMealie.Routed(req => req.Path() switch
+        {
+            "/api/foods" when req.Query().Contains("search=chicken") => """{"items":[{"id":"f1","name":"chicken thigh"}]}""",
+            "/api/foods" when req.Query().Contains("search=rice") => """{"items":[{"id":"f4","name":"rice"}]}""",
+            "/api/foods" when req.Query().Contains("search=onion") => """{"items":[{"id":"f5","name":"yellow onion"}]}""",
+            "/api/foods" when req.Query().Contains("search=garlic") => """{"items":[{"id":"f7","name":"garlic"}]}""",
+            "/api/recipes/suggestions" => """
+                {"items":[
+                  {"recipe":{"slug":"pork","name":"Pulled Pork"},"missingFoods":[{"name":"pork butt"},{"name":"brown sugar"}]},
+                  {"recipe":{"slug":"stew","name":"Onion Stew"},"missingFoods":[{"name":"beef"},{"name":"potato"}]},
+                  {"recipe":{"slug":"soup","name":"Garlic Soup"},"missingFoods":[{"name":"bread"},{"name":"cheese"},{"name":"stock"}]},
+                  {"recipe":{"slug":"one-pot","name":"One Pot Chicken and Rice"},
+                   "missingFoods":[{"name":"vegetable broth"},{"name":"parsley"},{"name":"oregano"}]}]}
+                """,
+            "/api/recipes/pork" => """
+                {"slug":"pork","recipeIngredient":[{"food":{"id":"f5","name":"yellow onion"}},{"food":{"id":"f7","name":"garlic"}}]}
+                """,
+            "/api/recipes/stew" => """{"slug":"stew","recipeIngredient":[{"food":{"id":"f5","name":"yellow onion"}}]}""",
+            "/api/recipes/soup" => """
+                {"slug":"soup","recipeIngredient":[{"food":{"id":"f5","name":"yellow onion"}},{"food":{"id":"f7","name":"garlic"}}]}
+                """,
+            "/api/recipes/one-pot" => """
+                {"slug":"one-pot","recipeIngredient":[
+                  {"food":{"id":"f1","name":"chicken thigh"}},{"food":{"id":"f5","name":"yellow onion"}},
+                  {"note":"1 cup long-grain white rice"}]}
+                """,
+            "/api/parser/ingredients" => """
+                [{"input":"1 cup long-grain white rice","confidence":{"average":0.99},
+                  "ingredient":{"food":{"id":null,"name":"long-grain white rice"}}}]
+                """,
+            "/api/users/self" => """{"id":"u1","householdSlug":"family"}""",
+            _ => null,
+        });
+
+        var json = JsonNode.Parse(await RecipeDiscoveryTools.SuggestRecipes(client, ["chicken", "rice", "onion", "garlic"]))!;
+
+        // Three of the foods, then two (fewer missing first), then one.
+        var suggestions = json["suggestions"]!.AsArray();
+        Assert.Equal(["one-pot", "pork", "soup", "stew"], suggestions.Select(s => s!["slug"]!.GetValue<string>()));
+        Assert.Equal(["chicken thigh", "yellow onion", "long-grain white rice"], Strings(suggestions[0]!["uses"]));
+    }
+
     [Fact]
     public async Task SuggestRecipes_LeavesOutRecipesMissingTooMuch_OnceUnlinkedLinesCount()
     {
