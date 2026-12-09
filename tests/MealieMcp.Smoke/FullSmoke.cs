@@ -87,6 +87,24 @@ internal static class FullSmoke
         var matched = preview?.GetProperty("summary").GetProperty("matched").GetInt32() ?? 0;
         s.Check(matched >= 3, $"parser matches at least 3 seeded foods (matched {matched})");
 
+        // useFoods links a line to a food Mealie already has (here the food another line matched), by the food name
+        // the parser gives the line. Preview only.
+        var previewLines = preview?.GetProperty("lines").EnumerateArray().ToList() ?? [];
+        var target = previewLines.FirstOrDefault(l => l.Str("outcome") == "Matched").Str("food") ?? "none";
+        var lineIndex = previewLines.FindIndex(l => l.Str("food") is { } f && f != target && (l.Num("confidence") ?? 0) >= 0.5);
+        var lineFood = lineIndex >= 0 ? previewLines[lineIndex].Str("food")! : "none";
+        var relinked = await s.Call("parse_recipe_ingredients", new()
+        {
+            ["slug"] = slug, ["useFoods"] = new Dictionary<string, string> { [lineFood] = target },
+        });
+        var relinkedLines = relinked?.GetProperty("lines").EnumerateArray().ToList() ?? [];
+        s.Check(relinked?.Bool("applied") == false && lineIndex >= 0 && relinkedLines.Count > lineIndex
+                && relinkedLines[lineIndex].Str("food") == target && relinkedLines[lineIndex].Str("outcome") == "Matched",
+            $"parse_recipe_ingredients useFoods links \"{lineFood}\" to {target} (preview)");
+        await s.CallExpectingError("parse_recipe_ingredients",
+            new() { ["slug"] = slug, ["useFoods"] = new Dictionary<string, string> { [lineFood] = "no-such-food-xyz" } },
+            "no food named");
+
         var applied = await s.Call("parse_recipe_ingredients", new() { ["slug"] = slug, ["apply"] = true });
         s.Check(applied?.Bool("applied") == true, "parse_recipe_ingredients applies");
         var parsed = await s.Call("get_recipe", new() { ["slug"] = slug });
