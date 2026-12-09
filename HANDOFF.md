@@ -51,7 +51,25 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
   - Allowing up to 20 missing foods, Santa Fe Skillet Chicken and Pork Belly Fried Rice miss 6 each, and Ribs & Mac
     misses 10 (last).
   - At the default of 5, nothing qualifies. Oil, butter, flour, sugar, milk, eggs and broth aren't on hand.
-  - Mealie never offers a recipe with no linked lines, such as One Pot Chicken and Rice.
+  - Mealie never offers a recipe with no linked lines. One Pot Chicken and Rice had none until the linking below.
+- **Ingredients linked, with the user's OK** ("Yes, link them"), after backup `pi4-2026-12-08_1906.tar.gz`.
+  `TestResults/live-check/apply-link.ps1` ran `parse_recipe_ingredients` with `apply=true` and `createFoods=false` on
+  the 15 recipes in `slugs.txt`, using the `publish/` build.
+  - 143 lines in 14 recipes now link to foods Mealie already had, and every line matched the read-only preview. No
+    foods or units were created (still 600 foods). Read back from the API, 165 of the 212 lines are linked.
+  - 47 lines stay text. 40 name a food Mealie doesn't have, mostly a variant ("ground cumin", "dried oregano",
+    "pork butt"), and the parser was unsure of 7.
+  - Each recipe as it was is in `TestResults/live-check/out/before-link-2026-12-08_190741/` (gitignored). To undo
+    one, PATCH `api/recipes/<slug>` with that file's `recipeIngredient`. Restoring the backup also works, but loses
+    later changes.
+  - Afterwards, read-only, `suggest_recipes` for "chicken, rice, onion, garlic" at the default of 5 missing finds two
+    recipes. Slow Cooker Pulled Pork misses brown sugar and pork butt. One Pot Chicken and Rice misses vegetable
+    broth, parsley, dried oregano and cooking oil.
+  - Allowing 20 missing, 18 recipes qualify instead of 6.
+  - Variants of on-hand spices still count as missing, because their lines aren't linked. So does water, which is a
+    food but isn't on hand.
+  - Adding a whole recipe to a shopping list should now leave its on-hand spices off: 6 of the 7 spice lines in One
+    Pot Chicken and Rice (all but dried oregano). Not tried, so the lists stay as they were.
 - New tools (PR #3): the user picked all four proposals plus "any other cool ones".
   - `find_recipes`: tags, categories, tools, foods used or avoided, total time, rating, favorites, not made lately.
   - `suggest_recipes`: what to make with the foods at hand (`/api/recipes/suggestions`).
@@ -70,23 +88,15 @@ Where this round stands, so a later round can pick it up. Updated 2026-12-08.
 1. The user: quit Claude Desktop fully (tray icon too) and reopen it, so it starts the new build, then ask it for a
    recipe and this week's meal plan. Once that works, `publish/previous-2026-10-17/` can go (to roll back before
    then, move its three files back into `publish/` while Desktop is quit).
-2. **Waiting on the user: link the recipes' ingredients.** 15 of the 19 recipes have unlinked lines, 190 in all.
-   Read-only previews are in `TestResults/live-check/out/parse*` (gitignored).
-   - 143 lines match a food Mealie already has.
-   - 40 would create 36 new foods. About two-thirds are variants of existing ones: "ground cumin" next to cumin,
-     "barbecue sauce" next to bbq sauce, "pepper" next to black pepper.
-   - 7 stay as text.
-
-   Recommended steps:
-   1. Take a Pi backup (homelab `start_backup`).
-   2. For each slug in `TestResults/live-check/slugs.txt`, call `parse_recipe_ingredients` with `apply=true` and
-      `createFoods=false`.
-   3. Check that "chicken, rice, onion" now suggests One Pot Chicken and Rice.
-
-   Linking also lets Mealie skip the on-hand spices when a whole recipe goes on a shopping list.
-3. Maybe, if the user wants: mark more staples on hand (oil, butter, flour, sugar, milk, eggs, broth). Or add the
-   variants as aliases of existing foods, so the parser matches them.
-4. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
+2. Maybe, if the user wants:
+   - Link the 40 variant lines. One way is to add each variant as an alias of the existing food ("ground cumin" for
+     cumin), check on a throwaway Mealie that the parser then matches the alias, and run the link scripts again.
+     About a third of the 36 names are really new foods ("hamburger buns", "coconut aminos"). For those,
+     `parse_recipe_ingredients` can create the food.
+   - Rank suggestions by how many of the named foods a recipe uses. Today Slow Cooker Pulled Pork comes first for
+     "chicken, rice, onion, garlic", because it misses only 2 foods, and one of them is the pork.
+   - Mark more staples on hand: oil, butter, flour, sugar, milk, eggs, broth, water.
+3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
    plan iCal feed (only reachable on the tailnet).
 
 ## Resuming the test setup
@@ -98,11 +108,18 @@ v3.32.0 data is in `rootfs/app/data.fresh`. Both now have a "MCP smoke fake AI" 
 with `python3 -I scripts/throwaway-mealie/fake-ai.py 9940`. Test with `scripts/throwaway-mealie/smoke.sh` (see
 docs/UPGRADING.md). Delete `/root/mealie-smoke` when it's no longer needed (about 3 GiB).
 
-`TestResults/live-check/` (gitignored) has the read-only scripts used against the real Mealie:
+`TestResults/live-check/` (gitignored) has the scripts used against the real Mealie. All but one are read-only:
 - `read-foods.ps1` lists the foods with their on-hand state, and each recipe's linked and unlinked lines.
 - `preview-parse.ps1 [-MatchesOnly]` previews every slug in `slugs.txt` with the test build in `C:\temp\mcp-test`.
+- `snapshot-recipes.ps1` saves each recipe in `slugs.txt` as Mealie returns it, in a new
+  `out/before-link-<date>_<time>/` folder.
+- `apply-link.ps1 -Snapshot <that folder>` **writes to Mealie**. It links the lines that match an existing food
+  (`createFoods=false`) using the `publish/` build. It refuses a snapshot over an hour old.
+- `check-after-link.ps1` previews every recipe again and runs `suggest_recipes` with `suggest-default.json` and
+  `suggest-20.json`.
 
-Run them in the user's terminal, where the real token is set. They never print it.
+Run them in the user's terminal, where the real token is set. That shell won't run scripts directly, so use
+`powershell -NoProfile -ExecutionPolicy Bypass -File <script>`. They never print the token.
 
 Gotchas:
 
