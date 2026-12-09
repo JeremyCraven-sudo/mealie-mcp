@@ -103,7 +103,8 @@ public static class RecipeTools
     [Description("Turns a recipe's free-text ingredient lines into structured ingredients (quantity, unit, food) so " +
                  "shopping lists group items by store section and merge duplicates. Previews by default; pass " +
                  "apply=true to save. Lines matching a known food are converted; confident new foods are created " +
-                 "unless createFoods=false; anything uncertain is left as text. The original line is always kept.")]
+                 "unless createFoods=false; anything uncertain is left as text. useFoods links names the parser reads " +
+                 "differently to foods Mealie already has. The original line is always kept.")]
     public static Task<string> ParseRecipeIngredients(
         MealieClient mealie,
         [Description("Recipe slug from search_recipes.")] string slug,
@@ -111,10 +112,20 @@ public static class RecipeTools
         [Description("Create foods Mealie doesn't have yet. Pass false to link only lines that match an existing " +
                      "food and leave the rest as text, e.g. when the new foods are variants of existing ones " +
                      "(\"ground cumin\" when Mealie has cumin).")] bool createFoods = true,
+        [Description("Existing foods to link lines to, keyed by the food name the parser gives the line (a preview " +
+                     "line's food), e.g. {\"ground cumin\": \"cumin\", \"pepper\": \"black pepper\"}. For names that " +
+                     "mean a food Mealie already has; words the food's name lacks (\"ground\") go in the note. Lines " +
+                     "read with under 0.5 confidence stay as text.")]
+        Dictionary<string, string>? useFoods = null,
         CancellationToken ct = default) => Run(async () =>
     {
         var recipe = await mealie.GetRecipeJsonAsync(slug, ct);
         var plan = await IngredientParsing.PlanAsync(mealie, recipe, ct);
+        if (useFoods is { Count: > 0 })
+        {
+            plan = await IngredientParsing.WithFoodsAsync(mealie, plan, useFoods, ct);
+        }
+
         if (!createFoods)
         {
             plan = IngredientParsing.WithoutNewFoods(plan);

@@ -48,7 +48,8 @@ is `remove_meal_plan_entry`, and it is annotated destructive so Claude asks befo
 read-only. The other write tools are non-destructive, except the three marked * above, which overwrite existing data.
 `parse_recipe_ingredients` keeps every original line in `originalText` and leaves anything it isn't confident about
 untouched. With `createFoods=false` it links only lines that match a food Mealie already has, instead of creating
-variants such as "ground cumin" next to "cumin".
+variants such as "ground cumin" next to "cumin". `useFoods` links those variants to the food you mean, keyed by the
+name the parser read, e.g. `{"ground cumin": "cumin"}`; words the food's name lacks ("ground") go in the note.
 
 Foods on hand are Mealie's own setting, per household. `suggest_recipes` doesn't count them as missing, and Mealie
 leaves them off a shopping list when a whole recipe is added (`add_recipe_to_shopping_list`). Mealie's suggestions only
