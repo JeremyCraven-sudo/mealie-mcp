@@ -167,14 +167,14 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
     (`TestResults/live-check/delete-test-import.ps1`, after backup `pi4-2026-12-09_1952`), so it can be re-imported.
   - Imports don't link ingredients. Each imported recipe needs a Parse pass with the AI parser before suggestions
     and shopping lists see its foods.
-- **The Southern Fried Chicken re-import, checked read-only (2026-12-09).** The user re-imported the PDF and parsed
-  it. The seasonings arrive as 7 lines, the first titled "Seasonings", each linked to its existing food (salt, black
+- **The Southern Fried Chicken re-import, checked read-only (2026-12-09).** The PDF was imported again and parsed.
+  The seasonings arrive as 7 lines, the first titled "Seasonings", each linked to its existing food (salt, black
   pepper, italian seasoning, garlic powder, onion powder, chili powder, paprika), so the Build Recipe addition works.
   All 17 lines link to a food. Two need a fix, not made:
   - "Chicken broth, 3 cups" was saved as 2 cups. The steps use 2 cups for the collards and 1 for the gravy.
   - "Texas Pete pepper sauce" links to "Pepper sauce", with the unit "Bottle" and no amount. That food has no store
     section and no other recipe uses it, while "hot sauce" (Condiments) exists. "Pepper sauce" and "Bottle" were
-    made during the first import, at about 19:30, and outlived its clean-up.
+    made by hand during the first import and kept on purpose when it was deleted.
 - **The last 9 text lines linked, with the user's OK** ("Finish the 9 items", 2026-12-09), after backup
   `pi4-2026-12-09_2013`. `TestResults/live-check/link-nine-lines.ps1` (gitignored) made 6 foods with store sections:
   chili sauce and coconut aminos (Condiments), anaheim pepper (Produce), pepper jack cheese (Dairy Products), frozen
@@ -201,8 +201,8 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
 
 ## Left to do
 
-1. The user's call: fix the two Southern Fried Chicken lines above (broth to 3 cups; Texas Pete to "hot sauce", with
-   "Texas Pete" in the note), and maybe delete the then unused "Pepper sauce" food and "Bottle" unit. Back up first.
+1. The user's call: fix the two Southern Fried Chicken lines above. Broth to 3 cups; Texas Pete either to "hot sauce"
+   with "Texas Pete" in the note, or kept as "Pepper sauce" with a store section (Condiments). Back up first.
 2. Merge PR #14, then republish `publish/` (see "Gotchas" below) and restart Desktop for the three new tools.
 3. If the user wants the calendar on a phone: turn the feed on (a settings change, so with their OK), then get the
    address with `address` set to the tailnet one and the meal times they want, and subscribe on the phone.
