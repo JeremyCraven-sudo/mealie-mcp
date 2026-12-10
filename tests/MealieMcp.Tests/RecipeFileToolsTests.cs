@@ -159,4 +159,95 @@ public sealed class RecipeFileToolsTests : IDisposable
         Assert.Contains("isn't an existing folder", ex.Message);
         Assert.Empty(handler.Requests);
     }
+
+    private const string TwoCookbooks = """
+        {"page":1,"per_page":-1,"total":2,"total_pages":1,"items":[
+          {"id":"cb2","name":"Empty Book","slug":"empty-book","description":""},
+          {"id":"cb1","name":"Weeknight Dinners","slug":"weeknight-dinners","description":"Quick ones"}]}
+        """;
+
+    private static (MealieClient Client, FakeHttpHandler Handler) CookbookServer(
+        string cookbooks = TwoCookbooks, string version = "v3.32.0") =>
+        TestMealie.Routed(req => req.Path() switch
+        {
+            "/api/app/about" => TestMealie.About(version),
+            "/api/households/cookbooks" => cookbooks,
+            "/api/recipes" when req.Query().Contains("cookbook=cb1") =>
+                """{"page":1,"per_page":1,"total":12,"total_pages":12,"items":[{"id":"r1","slug":"chili","name":"Chili"}]}""",
+            "/api/recipes" when req.Query().Contains("cookbook=cb2") =>
+                """{"page":1,"per_page":1,"total":0,"total_pages":0,"items":[]}""",
+            "/api/households/cookbooks/cb1/pdf" => "%PDF-1.7 a printable cookbook",
+            _ => null,
+        });
+
+    [Fact]
+    public async Task ExportCookbookPdf_FindsTheCookbookByName_AndSavesItUnderItsSlug()
+    {
+        var (client, handler) = CookbookServer();
+
+        var json = JsonNode.Parse(await RecipeFileTools.ExportCookbookPdf(client, " weeknight DINNERS ", folder: _dir))!;
+
+        var path = json["path"]!.GetValue<string>();
+        Assert.Equal(Path.Combine(_dir, "weeknight-dinners.pdf"), path);
+        Assert.Equal("%PDF-1.7 a printable cookbook", System.IO.File.ReadAllText(path, Encoding.UTF8));
+        Assert.Equal("Weeknight Dinners", json["cookbook"]!.GetValue<string>());
+        Assert.Equal(12, json["recipeCount"]!.GetValue<int>());
+        Assert.Contains(handler.Requests, r => r.PathAndQuery == "/api/households/cookbooks/cb1/pdf?include_images=true");
+    }
+
+    [Fact]
+    public async Task ExportCookbookPdf_FindsTheCookbookBySlug_AndCanLeaveThePhotosOut()
+    {
+        var (client, handler) = CookbookServer();
+
+        await RecipeFileTools.ExportCookbookPdf(client, "weeknight-dinners", folder: _dir, includeImages: false);
+
+        Assert.Contains(handler.Requests, r => r.PathAndQuery == "/api/households/cookbooks/cb1/pdf?include_images=false");
+    }
+
+    [Fact]
+    public async Task ExportCookbookPdf_NamesTheCookbooks_WhenNoneMatches()
+    {
+        var (client, handler) = CookbookServer();
+
+        var ex = await Assert.ThrowsAsync<McpException>(() => RecipeFileTools.ExportCookbookPdf(client, "Desserts", folder: _dir));
+
+        Assert.Contains("no cookbook named 'Desserts'", ex.Message);
+        Assert.Contains("Empty Book, Weeknight Dinners", ex.Message);
+        Assert.DoesNotContain(handler.Requests, r => r.PathAndQuery.Contains("/pdf"));
+        Assert.Empty(Directory.GetFiles(_dir));
+    }
+
+    [Fact]
+    public async Task ExportCookbookPdf_SaysWhenMealieHasNoCookbooks()
+    {
+        var (client, _) = CookbookServer("""{"page":1,"per_page":-1,"total":0,"total_pages":0,"items":[]}""");
+
+        var ex = await Assert.ThrowsAsync<McpException>(() => RecipeFileTools.ExportCookbookPdf(client, "Dinners", folder: _dir));
+
+        Assert.Contains("no cookbooks yet", ex.Message);
+    }
+
+    [Fact]
+    public async Task ExportCookbookPdf_RefusesACookbookWithNoRecipes()
+    {
+        var (client, handler) = CookbookServer();
+
+        var ex = await Assert.ThrowsAsync<McpException>(() => RecipeFileTools.ExportCookbookPdf(client, "Empty Book", folder: _dir));
+
+        Assert.Contains("holds no recipes", ex.Message);
+        Assert.DoesNotContain(handler.Requests, r => r.PathAndQuery.Contains("/pdf"));
+    }
+
+    [Fact]
+    public async Task ExportCookbookPdf_NeedsMealie3_31()
+    {
+        var (client, handler) = CookbookServer(version: "v3.30.0");
+
+        var ex = await Assert.ThrowsAsync<McpException>(() =>
+            RecipeFileTools.ExportCookbookPdf(client, "Weeknight Dinners", folder: _dir));
+
+        Assert.Contains("v3.31.0", ex.Message);
+        Assert.DoesNotContain(handler.Requests, r => r.PathAndQuery.StartsWith("/api/households/cookbooks"));
+    }
 }

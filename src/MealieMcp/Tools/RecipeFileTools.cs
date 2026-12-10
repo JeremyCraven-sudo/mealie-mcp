@@ -85,6 +85,54 @@ public static class RecipeFileTools
         [Description("Include the recipe's photo.")] bool includeImages = true,
         CancellationToken ct = default) => Run(async () =>
     {
+        var directory = SaveFolder(folder);
+        await mealie.RequireVersionAsync(3, 32, "Exporting a recipe as PDF", ct);
+        var pdf = RequirePdf(await mealie.GetRecipePdfAsync(slug, includeImages, ct));
+        var path = await SaveNewFileAsync(directory, SafeFileName(slug), ".pdf", pdf, ct);
+        return ToJson(new { saved = true, path, sizeKb = (pdf.Length + 1023) / 1024 });
+    });
+
+    [McpServerTool(Name = "export_cookbook_pdf", Title = "Save cookbook as PDF", Destructive = false, OpenWorld = false)]
+    [Description("Saves a printable PDF of a Mealie cookbook (v3.31+) to a folder on this computer (the Downloads folder " +
+                 "unless another is given): a cover, a table of contents, then every recipe in the cookbook, sorted by " +
+                 "name. A cookbook holds the recipes that match the categories, tags or other filters chosen for it in " +
+                 "Mealie. Never overwrites a file. A big cookbook can take a few minutes. Returns the saved file's path.")]
+    public static Task<string> ExportCookbookPdf(
+        MealieClient mealie,
+        [Description("The cookbook's name or slug, e.g. \"Weeknight Dinners\".")] string cookbook,
+        [Description("Folder to save in. Defaults to the user's Downloads folder.")] string? folder = null,
+        [Description("Include each recipe's photo. Leave the photos out for a smaller file.")] bool includeImages = true,
+        CancellationToken ct = default) => Run(async () =>
+    {
+        var directory = SaveFolder(folder);
+        await mealie.RequireVersionAsync(3, 31, "Exporting a cookbook as PDF", ct);
+        var cookbooks = await mealie.GetCookbooksAsync(ct);
+        var wanted = (cookbook ?? "").Trim();
+        var match = cookbooks.FirstOrDefault(c => string.Equals(c.Name.Trim(), wanted, StringComparison.OrdinalIgnoreCase))
+                    ?? cookbooks.FirstOrDefault(c => string.Equals(c.Slug, wanted, StringComparison.OrdinalIgnoreCase));
+        if (match is null)
+        {
+            throw new MealieApiException(cookbooks.Count == 0
+                ? "Mealie has no cookbooks yet. Make one in Mealie first, choosing the categories, tags or other filters " +
+                  "for the recipes it should hold."
+                : $"Mealie has no cookbook named '{wanted}'. Its cookbooks: {string.Join(", ", cookbooks.Select(c => c.Name))}.");
+        }
+
+        var recipeCount = await mealie.CountCookbookRecipesAsync(match.Id, ct);
+        if (recipeCount == 0)
+        {
+            throw new MealieApiException(
+                $"The cookbook '{match.Name}' holds no recipes, so there's nothing to print. Change its filters in Mealie.");
+        }
+
+        var pdf = RequirePdf(await mealie.GetCookbookPdfAsync(match.Id, includeImages, ct));
+        var path = await SaveNewFileAsync(directory, SafeFileName(match.Slug ?? match.Name), ".pdf", pdf, ct);
+        return ToJson(new { saved = true, path, cookbook = match.Name, recipeCount, sizeKb = (pdf.Length + 1023) / 1024 });
+    });
+
+    /// <summary>The folder to save in: the one given, or the user's Downloads folder. It must already exist.</summary>
+    private static string SaveFolder(string? folder)
+    {
         var directory = string.IsNullOrWhiteSpace(folder)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
             : Environment.ExpandEnvironmentVariables(folder.Trim());
@@ -93,16 +141,13 @@ public static class RecipeFileTools
             throw new MealieApiException($"'{directory}' isn't an existing folder. Give a full path.");
         }
 
-        await mealie.RequireVersionAsync(3, 32, "Exporting a recipe as PDF", ct);
-        var pdf = await mealie.GetRecipePdfAsync(slug, includeImages, ct);
-        if (pdf.Length < 5 || !pdf.AsSpan(0, 5).SequenceEqual("%PDF-"u8))
-        {
-            throw new MealieApiException("Mealie didn't return a PDF.");
-        }
+        return directory;
+    }
 
-        var path = await SaveNewFileAsync(directory, SafeFileName(slug), ".pdf", pdf, ct);
-        return ToJson(new { saved = true, path, sizeKb = (pdf.Length + 1023) / 1024 });
-    });
+    private static byte[] RequirePdf(byte[] bytes) =>
+        bytes.Length >= 5 && bytes.AsSpan(0, 5).SequenceEqual("%PDF-"u8)
+            ? bytes
+            : throw new MealieApiException("Mealie didn't return a PDF.");
 
     internal static List<UploadFile> ReadImportFiles(string[]? paths)
     {

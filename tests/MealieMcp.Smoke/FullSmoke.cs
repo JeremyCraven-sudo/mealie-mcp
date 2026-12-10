@@ -23,7 +23,8 @@ internal static class FullSmoke
         "set_shopping_list_items_checked", "set_shopping_list_items_skipped",
         "get_meal_plan", "add_meal_plan_entry", "update_meal_plan_entry", "remove_meal_plan_entry",
         "find_recipes", "suggest_recipes", "reorder_meal_plan_entries", "add_meal_plan_to_shopping_list",
-        "import_recipe_from_file", "export_recipe_pdf",
+        "import_recipe_from_file", "export_recipe_pdf", "export_cookbook_pdf",
+        "get_meal_plan_calendar_feed", "set_meal_plan_calendar_feed",
     ];
 
     /// <summary>A 16×16 PNG, for the photo import.</summary>
@@ -287,6 +288,16 @@ internal static class FullSmoke
         s.Check(planned.Any(e => e.GetProperty("id").GetInt32() == dinnerId && e.Str("recipe") == recipeName), "get_meal_plan shows the recipe entry");
         s.Check(planned.Any(e => e.GetProperty("id").GetInt32() == leftoversId && e.Str("title") == "Leftovers"), "get_meal_plan shows the text entry");
 
+        if (version >= new Version(3, 29))
+        {
+            await CheckCalendarFeedAsync(s, api, version, recipeName, today.AddDays(1));
+        }
+        else
+        {
+            await s.CallExpectingError("get_meal_plan_calendar_feed", new(), "v3.29.0");
+            await s.CallExpectingError("set_meal_plan_calendar_feed", new() { ["on"] = true }, "v3.29.0");
+        }
+
         var moved = await s.Call("update_meal_plan_entry", new() { ["entryId"] = dinnerId, ["date"] = Day(3), ["entryType"] = "lunch" });
         s.Check(moved?.Str("date") == Day(3) && moved?.Str("entryType") == "lunch", "update_meal_plan_entry moves the entry");
         var swapped = await s.Call("update_meal_plan_entry", new() { ["entryId"] = leftoversId, ["recipeSlug"] = slug });
@@ -418,6 +429,73 @@ internal static class FullSmoke
         return s.Finish();
     }
 
+    /// <summary>
+    /// The calendar feed, read the way a calendar app reads it (no sign-in): on with Mealie's defaults (all-day events,
+    /// text entries included), then dinner only at a time in this PC's zone, then a new address, then off. The dinner
+    /// entry with the recipe is planned on <paramref name="dinnerDay"/> and a "Leftovers" lunch the day after.
+    /// </summary>
+    private static async Task CheckCalendarFeedAsync(Session s, Fixtures api, Version version, string recipeName, DateOnly dinnerDay)
+    {
+        await s.Call("set_meal_plan_calendar_feed", new() { ["on"] = false });   // an earlier run may have left it on
+        var off = await s.Call("get_meal_plan_calendar_feed");
+        s.Check(off?.Bool("on") == false && off?.Str("url") is null, "get_meal_plan_calendar_feed says the feed is off");
+
+        var turnedOn = await s.Call("set_meal_plan_calendar_feed", new() { ["on"] = true });
+        var unchanged = await s.Call("set_meal_plan_calendar_feed", new() { ["on"] = true });
+        s.Check(turnedOn?.Bool("changed") == true && unchanged?.Bool("changed") == false,
+            "set_meal_plan_calendar_feed turns the feed on, and leaves it alone once it's on");
+
+        var plain = await s.Call("get_meal_plan_calendar_feed");
+        var url = plain?.Str("url");
+        var (status, feed) = url is null ? (0, "") : await api.GetFeedAsync(url);
+        s.Check(status == 200 && feed.StartsWith("BEGIN:VCALENDAR") && feed.Contains("Dinner: " + recipeName)
+                && feed.Contains("Lunch: Leftovers") && feed.Contains($"DTSTART;VALUE=DATE:{dinnerDay:yyyyMMdd}")
+                && plain?.Num("events") > 0,
+            "the feed's address works without signing in and lists both meals as all-day events");
+
+        // Both meal types, but text entries left out, so the "Leftovers" lunch goes; dinner at a time.
+        var options = new Dictionary<string, object?>
+        {
+            ["mealTypes"] = new[] { "dinner", "lunch" },
+            ["times"] = new Dictionary<string, string> { ["dinner"] = "6:30 PM" },
+            ["includeNotes"] = false,
+        };
+        if (version >= new Version(3, 30))
+        {
+            options["durationMinutes"] = 90;
+        }
+
+        var timed = await s.Call("get_meal_plan_calendar_feed", options);
+        var start = TimeZoneInfo.ConvertTimeToUtc(dinnerDay.ToDateTime(new TimeOnly(18, 30)), TimeZoneInfo.Local);
+        var end = start.AddMinutes(version >= new Version(3, 30) ? 90 : 60);
+        var (timedStatus, timedFeed) = timed?.Str("url") is { } timedUrl ? await api.GetFeedAsync(timedUrl) : (0, "");
+        s.Check(timedStatus == 200 && timedFeed.Contains("Dinner: " + recipeName) && !timedFeed.Contains("Leftovers")
+                && timedFeed.Contains($"DTSTART:{start:yyyyMMdd'T'HHmmss'Z'}") && timedFeed.Contains($"DTEND:{end:yyyyMMdd'T'HHmmss'Z'}"),
+            $"get_meal_plan_calendar_feed options give dinner at 6:30 PM {timed?.Str("timeZone")} and leave out the text entry");
+
+        var lunches = await s.Call("get_meal_plan_calendar_feed", new() { ["mealTypes"] = new[] { "lunch" } });
+        var (lunchStatus, lunchFeed) = lunches?.Str("url") is { } lunchUrl ? await api.GetFeedAsync(lunchUrl) : (0, "");
+        s.Check(lunchStatus == 200 && lunchFeed.Contains("Lunch: Leftovers") && !lunchFeed.Contains(recipeName),
+            "get_meal_plan_calendar_feed mealTypes leaves out the other meal types");
+
+        var elsewhere = await s.Call("get_meal_plan_calendar_feed", new() { ["address"] = "https://mealie.example.test:8443/g/home" });
+        s.Check(elsewhere?.Str("url")?.StartsWith("https://mealie.example.test:8443/api/households/mealplans/ical/") == true
+                && elsewhere?.Num("events") > 0,
+            "get_meal_plan_calendar_feed gives the address calendar apps should use, and checks the feed on this PC's");
+
+        var renewed = await s.Call("set_meal_plan_calendar_feed", new() { ["on"] = true, ["newAddress"] = true });
+        var newUrl = (await s.Call("get_meal_plan_calendar_feed"))?.Str("url");
+        s.Check(renewed?.Bool("oldAddressStopped") == true && newUrl is not null && newUrl != url
+                && (await api.GetFeedAsync(url ?? newUrl)).Status == 404 && (await api.GetFeedAsync(newUrl)).Status == 200,
+            "set_meal_plan_calendar_feed newAddress replaces the address, and the old one stops working");
+
+        var turnedOff = await s.Call("set_meal_plan_calendar_feed", new() { ["on"] = false });
+        s.Check(turnedOff?.Bool("changed") == true && newUrl is not null && (await api.GetFeedAsync(newUrl)).Status == 404
+                && (await s.Call("get_meal_plan_calendar_feed"))?.Bool("on") == false,
+            "set_meal_plan_calendar_feed turns the feed off, and its address stops working");
+        await s.CallExpectingError("set_meal_plan_calendar_feed", new() { ["on"] = false, ["newAddress"] = true }, "goes with on=true");
+    }
+
     private static async Task CheckFilesAsync(Session s, Fixtures api, Version version, string slug, string folder, string? fakeAiUrl)
     {
         if (version >= new Version(3, 32))
@@ -429,10 +507,28 @@ internal static class FullSmoke
                 "export_recipe_pdf saves a PDF");
             s.Check(copyPath is not null && copyPath != path && Path.GetFileName(copyPath).Contains("(2)") && File.Exists(path),
                 "export_recipe_pdf saves a second copy beside the first, never over it");
+
+            // A cookbook holding just the test recipe, made through the API and deleted afterwards.
+            var cookbookName = "MCP Smoke Cookbook " + Guid.NewGuid().ToString("N")[..6];
+            var cookbookId = await api.CreateCookbookAsync(cookbookName, $"slug = \"{slug}\"");
+            try
+            {
+                var book = await s.Call("export_cookbook_pdf", new() { ["cookbook"] = cookbookName.ToUpperInvariant(), ["folder"] = folder });
+                var bookPath = book?.Str("path");
+                s.Check(bookPath is not null && File.Exists(bookPath) && File.ReadAllBytes(bookPath).AsSpan().StartsWith("%PDF-"u8)
+                        && book?.Num("recipeCount") == 1,
+                    "export_cookbook_pdf saves a PDF of a cookbook, found by name, holding its 1 recipe");
+                await s.CallExpectingError("export_cookbook_pdf", new() { ["cookbook"] = "No Such Cookbook", ["folder"] = folder }, cookbookName);
+            }
+            finally
+            {
+                await api.DeleteCookbookAsync(cookbookId);
+            }
         }
         else
         {
             await s.CallExpectingError("export_recipe_pdf", new() { ["slug"] = slug, ["folder"] = folder }, "v3.32.0");
+            await s.CallExpectingError("export_cookbook_pdf", new() { ["cookbook"] = "Dinners", ["folder"] = folder }, "v3.31.0");
         }
 
         await s.CallExpectingError("import_recipe_from_file", new() { ["paths"] = new[] { Path.Combine(folder, "missing.pdf") } }, "no file");
@@ -599,6 +695,25 @@ internal static class FullSmoke
 
             (await _http.PatchAsJsonAsync($"api/recipes/{slug}", new JsonObject { ["recipeIngredient"] = ingredients }))
                 .EnsureSuccessStatusCode();
+        }
+
+        /// <summary>A cookbook of the recipes the Mealie query filter matches. Returns its id.</summary>
+        public async Task<string> CreateCookbookAsync(string name, string queryFilter)
+        {
+            var response = await _http.PostAsJsonAsync("api/households/cookbooks", new { name, queryFilterString = queryFilter });
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonObject>())!["id"]!.GetValue<string>();
+        }
+
+        public async Task DeleteCookbookAsync(string id) =>
+            (await _http.DeleteAsync($"api/households/cookbooks/{id}")).EnsureSuccessStatusCode();
+
+        /// <summary>Reads a calendar feed the way a calendar app does, without signing in. Folded lines are unfolded.</summary>
+        public async Task<(int Status, string Text)> GetFeedAsync(string url)
+        {
+            using var anonymous = new HttpClient();
+            using var response = await anonymous.GetAsync(url);
+            return ((int)response.StatusCode, (await response.Content.ReadAsStringAsync()).Replace("\r\n ", ""));
         }
 
         public async Task<int> CreateWeekEntryAsync(DateOnly start, string title)

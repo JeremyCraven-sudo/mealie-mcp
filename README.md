@@ -19,6 +19,7 @@ It works with Mealie v3.28.0 through v3.32.0; [docs/COMPATIBILITY.md](docs/COMPA
 | `import_recipe_from_url` | write | Scrape a recipe page into Mealie; warns if the page had no recipe |
 | `import_recipe_from_file` | write | Import a recipe from PDF, Word, text or HTML files, or photos of a recipe card, with Mealie's AI |
 | `export_recipe_pdf` | write | Save a printable PDF of a recipe to a folder on this PC (Downloads by default); never overwrites a file |
+| `export_cookbook_pdf` | write | Save a printable PDF of a Mealie cookbook (cover, contents, then every recipe in it) the same way |
 | `parse_recipe_ingredients` | write* | Turn free-text ingredient lines into quantity/unit/food (preview unless `apply=true`) |
 | `set_food_section` | write* | File foods under a store section (e.g. ginger → Produce) |
 | `set_food_on_hand` | write* | Mark foods the household always keeps (e.g. the Spices section) as on hand, clear them, or list them |
@@ -37,15 +38,25 @@ It works with Mealie v3.28.0 through v3.32.0; [docs/COMPATIBILITY.md](docs/COMPA
 | `update_meal_plan_entry` | write | Move an entry to another day or meal, swap its recipe, change its text or scale, or switch it between a day and its week |
 | `reorder_meal_plan_entries` | write | Set the order of the entries on a day or week, like dragging them in Mealie |
 | `remove_meal_plan_entry` | delete | Take an entry off the meal plan (the recipe is not touched) |
+| `get_meal_plan_calendar_feed` | read | The address of the meal plan's calendar (iCal) feed, optionally for some meal types or with start times, after checking it answers |
+| `set_meal_plan_calendar_feed` | write | Turn the calendar feed on or off, or give it a new address so the old one stops working |
 
-Some tools use features of newer Mealie releases and say so when the server is older: a meal's scale and the total-time
-filter need v3.29, week entries v3.30, and reordering, PDF export and importing documents (rather than photos) v3.32.
-`import_recipe_from_file` also needs an AI provider set up in Mealie, and the files' content goes to that provider.
+Some tools use features of newer Mealie releases and say so when the server is older: a meal's scale, the total-time
+filter and the calendar feed need v3.29, week entries and the feed's event length v3.30, cookbook PDFs v3.31, and
+reordering, recipe PDFs and importing documents (rather than photos) v3.32. `import_recipe_from_file` also needs an AI
+provider set up in Mealie, and the files' content goes to that provider.
+
+The calendar feed is Mealie's own. While it's on, anyone who has its address and can reach Mealie can read the meal plan
+without signing in. Calendar apps fetch the feed themselves: one that fetches it on the device works with a Mealie that
+is only on a private network such as a tailnet, but one that fetches it from its own servers, such as Google Calendar,
+doesn't. Turning the feed on or off needs a household manager's account (Mealie v3.30+).
 
 Shopping list items are never deleted: an item that wasn't bought is marked skipped instead. It is checked off and its
 text gets a `[skipped]` tag (or `[skipped: out of stock]`) so the list still records what happened. The only delete tool
-is `remove_meal_plan_entry`, and it is annotated destructive so Claude asks before using it. Read tools are annotated
-read-only. The other write tools are non-destructive, except the three marked * above, which overwrite existing data.
+is `remove_meal_plan_entry`, and it is annotated destructive so Claude asks before using it. So is
+`set_meal_plan_calendar_feed`, since turning the feed off or giving it a new address cuts off the calendars subscribed
+to it. Read tools are annotated read-only. The other write tools are non-destructive, except the three marked * above,
+which overwrite existing data.
 `parse_recipe_ingredients` keeps every original line in `originalText` and leaves anything it isn't confident about
 untouched. With `createFoods=false` it links only lines that match a food Mealie already has, instead of creating
 variants such as "ground cumin" next to "cumin". `useFoods` links those variants to the food you mean, keyed by the

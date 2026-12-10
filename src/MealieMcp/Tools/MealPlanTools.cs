@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
+using System.Net;
 using MealieMcp.Mealie;
 using ModelContextProtocol.Server;
 using static MealieMcp.Tools.ToolHelpers;
@@ -316,6 +317,218 @@ public static class MealPlanTools
                 .ToList() is { Count: > 0 } textEntries ? textEntries : null,
         });
     });
+
+    [McpServerTool(Name = "get_meal_plan_calendar_feed", Title = "Get meal plan calendar feed", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [Description("Gets the address of the meal plan's calendar feed (iCal, Mealie v3.29+), for subscribing to the meal plan " +
+                 "in a calendar app, and checks that the feed answers. Each planned meal is an all-day event unless a start " +
+                 "time is given for its meal type. Anyone who has the address and can reach Mealie can read the meal plan " +
+                 "without signing in. Says so if the feed is off; set_meal_plan_calendar_feed turns it on.")]
+    public static Task<string> GetMealPlanCalendarFeed(
+        MealieClient mealie,
+        [Description("Meal types to include, e.g. [\"dinner\"]. Defaults to all: breakfast, lunch, dinner, side, snack, drink, dessert.")]
+        string[]? mealTypes = null,
+        [Description("Start times by meal type, e.g. {\"dinner\": \"18:00\"}, in this computer's time zone. Meals of a type " +
+                     "without a time are all-day events.")]
+        Dictionary<string, string>? times = null,
+        [Description("Length of the timed events in minutes (Mealie v3.30+). Mealie's default is 60.")] int? durationMinutes = null,
+        [Description("Include entries with no recipe, such as \"Leftovers\".")] bool includeNotes = true,
+        [Description("The address calendar apps should use to reach Mealie, e.g. the https address phones open Mealie at. " +
+                     "Defaults to the address this computer uses.")]
+        string? address = null,
+        CancellationToken ct = default) => Run(async () =>
+    {
+        var types = (mealTypes ?? []).Where(t => !string.IsNullOrWhiteSpace(t)).Select(ParseEntryType).Distinct().ToList();
+        var startTimes = new Dictionary<string, string>();
+        foreach (var (type, time) in times ?? [])
+        {
+            startTimes[ParseEntryType(type)] = ParseTime(time, type.Trim());
+        }
+
+        if (durationMinutes is < 1 or > 24 * 60)
+        {
+            throw new MealieApiException("durationMinutes must be between 1 and 1440.");
+        }
+
+        var origin = Origin(address, mealie.BaseUrl);
+        await mealie.RequireVersionAsync(3, 29, "The meal plan calendar feed", ct);
+        if (durationMinutes is not null)
+        {
+            await mealie.RequireVersionAsync(3, 30, "Setting how long the calendar's events are", ct);
+        }
+
+        var token = await mealie.GetMealPlanFeedTokenAsync(ct);
+        if (token is null)
+        {
+            return ToJson(new
+            {
+                on = false,
+                message = "The meal plan calendar feed is off. set_meal_plan_calendar_feed with on=true turns it on.",
+            });
+        }
+
+        var timeZone = startTimes.Count > 0 ? LocalIanaTimeZone() : null;
+        var pathAndQuery = FeedPathAndQuery(token, types, startTimes, timeZone, durationMinutes, includeNotes);
+        int? events = null;
+        string? problem = null;
+        try
+        {
+            var feed = await mealie.GetMealPlanFeedAsync(pathAndQuery, ct);
+            if (feed.StartsWith("BEGIN:VCALENDAR", StringComparison.Ordinal))
+            {
+                events = feed.Split('\n').Count(line => line.TrimEnd('\r') == "BEGIN:VEVENT");
+            }
+            else
+            {
+                problem = "Mealie answered the feed's address with something other than a calendar.";
+            }
+        }
+        catch (MealieApiException ex)
+        {
+            problem = "The feed didn't answer: " + ex.Message;
+        }
+
+        return ToJson(new
+        {
+            on = true,
+            url = new Uri(origin, pathAndQuery).AbsoluteUri,
+            events,
+            timeZone,
+            problem,
+            note = "Calendar apps fetch the feed themselves, some only every few hours. Apps that fetch it from their " +
+                   "own servers, such as Google Calendar, can only reach a Mealie that's on the public internet.",
+        });
+    });
+
+    [McpServerTool(Name = "set_meal_plan_calendar_feed", Title = "Turn meal plan calendar feed on or off", Destructive = true, Idempotent = false, OpenWorld = false)]
+    [Description("Turns the meal plan's calendar feed (iCal, Mealie v3.29+) on or off, or gives it a new address. While it's " +
+                 "on, anyone who has its address and can reach Mealie can read the meal plan without signing in. Turning " +
+                 "it off or giving it a new address stops the old address working, so calendars subscribed to it stop " +
+                 "updating. From Mealie v3.30 only household managers can do this. get_meal_plan_calendar_feed gives the " +
+                 "address.")]
+    public static Task<string> SetMealPlanCalendarFeed(
+        MealieClient mealie,
+        [Description("true to turn the feed on, false to turn it off.")] bool on,
+        [Description("With on=true, replace the feed's address with a new one, e.g. after the old one was shared too widely.")]
+        bool newAddress = false,
+        CancellationToken ct = default) => Run(async () =>
+    {
+        if (newAddress && !on)
+        {
+            throw new MealieApiException("newAddress goes with on=true; turning the feed off already stops its address working.");
+        }
+
+        await mealie.RequireVersionAsync(3, 29, "The meal plan calendar feed", ct);
+        var wasOn = await mealie.GetMealPlanFeedTokenAsync(ct) is not null;
+        if (on == wasOn && !newAddress)
+        {
+            return ToJson(new
+            {
+                on,
+                changed = false,
+                message = on ? "The feed was already on; its address is unchanged." : "The feed was already off.",
+            });
+        }
+
+        try
+        {
+            if (on)
+            {
+                await mealie.CreateMealPlanFeedTokenAsync(ct);
+            }
+            else
+            {
+                await mealie.DeleteMealPlanFeedTokenAsync(ct);
+            }
+        }
+        catch (MealieApiException ex) when (ex.Status == HttpStatusCode.Forbidden)
+        {
+            throw new MealieApiException(
+                "Only a household manager can turn the calendar feed on or off or change its address. Ask one to do " +
+                "it in Mealie, or use a manager's API token.");
+        }
+
+        return ToJson(new
+        {
+            on,
+            changed = true,
+            oldAddressStopped = wasOn ? true : (bool?)null,
+            next = on ? "get_meal_plan_calendar_feed gives the address." : null,
+        });
+    });
+
+    /// <summary>
+    /// The feed's path and query: meal types, a start time per type (in <paramref name="timeZone"/>), event length,
+    /// and whether entries without a recipe are included. Options left at Mealie's defaults stay out of the address.
+    /// </summary>
+    internal static string FeedPathAndQuery(
+        string token, IReadOnlyList<string> types, IReadOnlyDictionary<string, string> startTimes, string? timeZone,
+        int? durationMinutes, bool includeNotes)
+    {
+        var query = types.Select(t => "types=" + t).ToList();
+        if (!includeNotes)
+        {
+            query.Add("includeNotes=false");
+        }
+
+        query.AddRange(EntryTypes.Where(startTimes.ContainsKey).Select(t => $"{t}={startTimes[t]}"));
+        if (timeZone is not null)
+        {
+            query.Add("tz=" + Uri.EscapeDataString(timeZone));
+        }
+
+        if (durationMinutes is not null)
+        {
+            query.Add("duration=" + durationMinutes.Value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        var path = "api/households/mealplans/ical/" + Uri.EscapeDataString(token);
+        return query.Count == 0 ? path : path + "?" + string.Join("&", query);
+    }
+
+    // "%H" is the hour alone: a one-letter format without the % would be read as a standard format and throw.
+    private static readonly string[] TimeFormats = ["H:mm", "HH:mm", "%H", "h:mm tt", "h:mmtt", "h tt", "htt"];
+
+    /// <summary>A time of day as Mealie's feed takes it ("18:00"), from "18:00", "6:30 PM", "6pm" and the like.</summary>
+    internal static string ParseTime(string? value, string mealType)
+    {
+        var text = (value ?? "").Trim().ToUpperInvariant().Replace(".", "");
+        return TimeOnly.TryParseExact(text, TimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+            ? time.ToString("HH:mm", CultureInfo.InvariantCulture)
+            : throw new MealieApiException($"The time for {mealType} must look like 18:00 or 6:00 PM, got '{value}'.");
+    }
+
+    /// <summary>
+    /// The scheme, host and port of the address calendar apps should use: the one given, or this client's own. Mealie
+    /// is served from the root of its address, so a pasted page address works too.
+    /// </summary>
+    internal static Uri Origin(string? address, Uri fallback)
+    {
+        var uri = fallback;
+        if (!string.IsNullOrWhiteSpace(address))
+        {
+            if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var given) || given.Scheme is not ("http" or "https"))
+            {
+                throw new MealieApiException(
+                    $"address must be a full http or https address, e.g. https://mealie.example.com, got '{address}'.");
+            }
+
+            uri = given;
+        }
+
+        return new Uri(uri.GetLeftPart(UriPartial.Authority) + "/");
+    }
+
+    /// <summary>This computer's time zone as an IANA name (e.g. America/New_York), which Mealie's feed takes, or null.</summary>
+    internal static string? LocalIanaTimeZone()
+    {
+        var local = TimeZoneInfo.Local;
+        if (local.HasIanaId)
+        {
+            return local.Id;
+        }
+
+        return TimeZoneInfo.TryConvertWindowsIdToIanaId(local.Id, out var iana) ? iana : null;
+    }
 
     /// <summary>The first day of the week containing <paramref name="date"/>, as Mealie's planner lays weeks out.</summary>
     internal static DateOnly WeekStart(DateOnly date, DayOfWeek firstDay) =>

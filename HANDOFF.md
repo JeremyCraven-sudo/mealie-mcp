@@ -2,8 +2,8 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-09.
 
-Everything from this round is merged into `main`: mealie-mcp PRs #2 to #12 and this HANDOFF update, and homelab PR #1.
-No PRs are open.
+Merged into `main`: mealie-mcp PRs #2 to #13 and homelab PR #1. Open: mealie-mcp PR #14, the cookbook PDF and calendar
+feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` after PR #11, without PR #14's tools.
 
 ## Done
 
@@ -111,9 +111,10 @@ No PRs are open.
   - The 34 choices are in `TestResults/live-check/use-foods.json` (gitignored). Worth knowing: cooking oil went to
     Neutral oil (three other recipes use it), tortillas to flour tortilla (as in the quesadillas), stone ground
     mustard to wholegrain mustard, and pork butt to pork shoulder.
-  - 9 lines stay text. Anaheim green chilis, chili sauce, coconut aminos, frozen vegetables, hamburger buns and
-    pepper jack have no matching food. Canned diced tomatoes would lose "diced" as canned tomato and mean fresh as
-    tomato, "3 racks spareribs" would read "3 pork rib", and the parser was unsure of the sriracha line.
+  - 9 lines stayed text (linked later, see below). Anaheim green chilis, chili sauce, coconut aminos, frozen
+    vegetables, hamburger buns and pepper jack had no matching food. Canned diced tomatoes would lose "diced" as
+    canned tomato and mean fresh as tomato, "3 racks spareribs" would read "3 pork rib", and the parser was unsure
+    of the sriracha line.
   - Each recipe as it was is in `TestResults/live-check/out/before-link-2026-12-08_223821/`; undo one as above.
   - Afterwards, read-only, for "chicken, rice, onion, garlic" at the default of 5 missing: One Pot Chicken and Rice
     misses 3 (Neutral oil, vegetable broth, parsley; its oregano is on hand now), and Slow Cooker Pulled Pork misses
@@ -166,22 +167,53 @@ No PRs are open.
     (`TestResults/live-check/delete-test-import.ps1`, after backup `pi4-2026-12-09_1952`), so it can be re-imported.
   - Imports don't link ingredients. Each imported recipe needs a Parse pass with the AI parser before suggestions
     and shopping lists see its foods.
+- **The Southern Fried Chicken re-import, checked read-only (2026-12-09).** The PDF was imported again and parsed.
+  The seasonings arrive as 7 lines, the first titled "Seasonings", each linked to its existing food (salt, black
+  pepper, italian seasoning, garlic powder, onion powder, chili powder, paprika), so the Build Recipe addition works.
+  All 17 lines link to a food. Two need a fix, not made:
+  - "Chicken broth, 3 cups" was saved as 2 cups. The steps use 2 cups for the collards and 1 for the gravy.
+  - "Texas Pete pepper sauce" links to "Pepper sauce", with the unit "Bottle" and no amount. That food has no store
+    section and no other recipe uses it, while "hot sauce" (Condiments) exists. "Pepper sauce" and "Bottle" were
+    made by hand during the first import and kept on purpose when it was deleted.
+- **The last 9 text lines linked, with the user's OK** ("Finish the 9 items", 2026-12-09), after backup
+  `pi4-2026-12-09_2013`. `TestResults/live-check/link-nine-lines.ps1` (gitignored) made 6 foods with store sections:
+  chili sauce and coconut aminos (Condiments), anaheim pepper (Produce), pepper jack cheese (Dairy Products), frozen
+  mixed vegetables (Frozen Foods) and hamburger bun (Baked Goods), plus the unit "rack". Then it saved each line with
+  its text kept in `originalText` and the rest in the note, e.g. canned tomato "diced, 14.5 oz, with juices", 3 racks
+  pork rib "spareribs", and sriracha "optional, or chili-garlic sauce, to taste".
+  - Compared with the copies saved just before, in `out/link-nine-2026-12-09_201506/`, only those 9 lines changed.
+  - All 275 lines of the 20 recipes now link to a food (counted read-only in the Pi's database).
+- **Cookbook PDFs and the meal plan calendar feed (PR #14)**, the user's picks from the ideas list:
+  - `export_cookbook_pdf` (v3.31+) saves a cookbook's PDF the way `export_recipe_pdf` does: a cover, the contents,
+    then each recipe. The household has no cookbooks yet. One is made in Mealie, from a name and the categories, tags
+    or other filters its recipes match.
+  - `get_meal_plan_calendar_feed` (v3.29+) gives the feed's address after checking that it answers, optionally for
+    some meal types, with start times in this PC's time zone and (v3.30+) how long each event lasts.
+    `set_meal_plan_calendar_feed` turns the feed on or off, or gives it a new address. It's annotated destructive,
+    since turning it off or a new address cuts off the calendars subscribed to it.
+  - The feed is off on the Pi; turning it on is the user's call. While it's on, anyone with the address who can
+    reach Mealie can read the meal plan without signing in.
+  - For a phone, pass Mealie's own address, `https://pi4.<tailnet>.ts.net:8443` (its `BASE_URL`, which the API
+    doesn't report), as `address`. A subscription added on the phone (Apple Calendar, or ICSx⁵ on Android) works
+    while Tailscale is on. Google Calendar fetches feeds from Google's servers, which can't reach the tailnet.
+  - Unit tests: 165 pass. Full smoke: 133 of 133 checks on v3.32.0, 110 of 110 on v3.28.0. The read-only smoke
+    against the Pi passes with the test build (28 tools).
 
 ## Left to do
 
-1. The user: re-import the Southern Fried Chicken PDF and parse it, then check read-only that the seasonings arrive
-   as 7 lines under "Seasonings" and link to existing foods (salt, black pepper, italian seasoning, garlic powder,
-   onion powder, chili powder, paprika). That is the first real import with the Build Recipe addition.
-2. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
+1. The user's call: fix the two Southern Fried Chicken lines above. Broth to 3 cups; Texas Pete either to "hot sauce"
+   with "Texas Pete" in the note, or kept as "Pepper sauce" with a store section (Condiments). Back up first.
+2. Merge PR #14, then republish `publish/` (see "Gotchas" below) and restart Desktop for the three new tools.
+3. If the user wants the calendar on a phone: turn the feed on (a settings change, so with their OK), then get the
+   address with `address` set to the tailnet one and the meal times they want, and subscribe on the phone.
+4. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
    OpenAI-compatible endpoint is still beta; if imports start failing, run Mealie's provider Test or
    `ai-test-scrape.ps1 -Step test`.
-3. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
+5. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
    flags (`defaultChanged`) a prompt whose default text changed since the addition was saved.
-4. Maybe, if the user wants: the 9 lines still text. Six name foods Mealie doesn't have ("hamburger buns", "coconut
-   aminos", "pepper jack"); `parse_recipe_ingredients` can create those (`createFoods=true`). The other three need a
-   call each: canned diced tomatoes, "3 racks spareribs" and the sriracha line.
-5. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
-   plan iCal feed (only reachable on the tailnet), and the `html-or-json` import tool above.
+6. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), a `create_cookbook` tool
+   (`POST /api/households/cookbooks` with a name and `queryFilterString`, as the smoke test does), and the
+   `html-or-json` import tool above.
 
 ## Resuming the test setup
 
@@ -192,7 +224,7 @@ v3.32.0 data is in `rootfs/app/data.fresh`. Both now have a "MCP smoke fake AI" 
 with `python3 -I scripts/throwaway-mealie/fake-ai.py 9940`. Test with `scripts/throwaway-mealie/smoke.sh` (see
 docs/UPGRADING.md). Delete `/root/mealie-smoke` when it's no longer needed (about 3 GiB).
 
-`TestResults/live-check/` (gitignored) has the scripts used against the real Mealie. All but one are read-only:
+`TestResults/live-check/` (gitignored) has the scripts used against the real Mealie. These are read-only unless marked:
 - `read-foods.ps1` lists the foods with their on-hand state, and each recipe's linked and unlinked lines.
 - `preview-parse.ps1 [-MatchesOnly | -UseFoods <file>] [-Exe <path>] [-Name <folder>]` previews every slug in
   `slugs.txt`, by default with the test build in `C:\temp\mcp-test`. `-UseFoods use-foods.json` previews with the
@@ -203,6 +235,8 @@ docs/UPGRADING.md). Delete `/root/mealie-smoke` when it's no longer needed (abou
   lines that match an existing food (`createFoods=false`) using the `publish/` build, and refuses a snapshot over an
   hour old. With `-UseFoods` it also links the names in that file, and stops if a recipe's saved lines differ from
   the preview in `-Preview`.
+- `link-nine-lines.ps1 [-DryRun]` **wrote to Mealie** once: the 6 foods, the unit and the 9 lines above. It saves each
+  recipe before and after in `out/link-nine-<date>_<time>/`, a pattern for linking single lines by hand.
 - `check-after-link.ps1` previews every recipe again and runs `suggest_recipes` with `suggest-default.json` and
   `suggest-20.json`.
 - `suggest-check.ps1 [-Exe <path>] [-Name <folder>]` runs `suggest_recipes` with those two files and prints the
