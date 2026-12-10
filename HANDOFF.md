@@ -2,8 +2,8 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-09.
 
-Merged into `main`: mealie-mcp PRs #2 to #13 and homelab PR #1. Open: mealie-mcp PR #14, the cookbook PDF and calendar
-feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` after PR #11, without PR #14's tools.
+Merged into `main`: mealie-mcp PRs #2 to #14 and homelab PR #1. This HANDOFF update is PR #15. `publish/` holds the
+build of `main` after PR #14; Desktop loads it at its next restart.
 
 ## Done
 
@@ -22,15 +22,18 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
     counts afterwards, `integrity_check` ok. Memory: 332 MiB after start, 457 MiB after a PDF export (limit 1000M).
   - Rollback is in the runbook; it needs that backup and loses changes made since.
 - **Claude Desktop's build is republished from `main`** without quitting Desktop. Windows lets you rename a running
-  exe but not overwrite it, and only `MealieMcp.exe`, `.dll` and `.pdb` change between builds (the other 35 files are
+  exe but not overwrite it, and only `MealieMcp.exe`, `.dll` and `.pdb` change between builds (the other 37 files are
   identical). So the running three move into a `publish/previous-…/` folder and the new ones are copied in. Desktop
   starts the new build on its next restart.
-  - `publish/` holds the build of `main` after PR #11 (ee7dd6c); the read-only smoke passes on those files (25
-    tools). The user restarted Desktop on 2026-12-09 at 06:46, and both MealieMcp processes now run that build
-    (`useFoods` is there, and `suggest_recipes` works through the connector).
+  - `publish/` holds the build of `main` after PR #14 (84475b2), swapped in on 2026-12-09 at 20:47 with the user's
+    OK ("Merge and rebuild"). Its files say 5d6a565, the branch commit with the same tree. The read-only smoke
+    passes on them (28 tools).
+  - The PR #11 build (ee7dd6c) ran from Desktop's restart at 06:46 that day. The two MealieMcp processes running at
+    the swap (started 06:46 and 20:18) keep it until Desktop restarts; its three files are in
+    `publish/previous-ee7dd6c/`.
   - The older builds in `publish/previous-95e35c6/`, `previous-3ee1f79/` and `previous-2026-10-17/` went to the
     Recycle Bin on 2026-12-09, with the user's OK (`TestResults/live-check/remove-old-builds.ps1`, gitignored, which
-    first checked that no running connector used them). `publish/` now holds only the current build and `runtimes/`.
+    first checked that no running connector used them).
 - Live checks with the new build (read-only, from the user's terminal): the smoke test passes (24 tools);
   `get_recipe` shows times again; `find_recipes` (45 minutes or less, quickest first) found 6; `export_recipe_pdf`
   saved a 129 KB PDF in about 3 seconds. `suggest_recipes` found nothing at its first default of 2 missing foods:
@@ -183,7 +186,7 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
   pork rib "spareribs", and sriracha "optional, or chili-garlic sauce, to taste".
   - Compared with the copies saved just before, in `out/link-nine-2026-12-09_201506/`, only those 9 lines changed.
   - All 275 lines of the 20 recipes now link to a food (counted read-only in the Pi's database).
-- **Cookbook PDFs and the meal plan calendar feed (PR #14)**, the user's picks from the ideas list:
+- **Cookbook PDFs and the meal plan calendar feed (PR #14, merged as 84475b2)**, the user's picks from the ideas list:
   - `export_cookbook_pdf` (v3.31+) saves a cookbook's PDF the way `export_recipe_pdf` does: a cover, the contents,
     then each recipe. The household has no cookbooks yet. One is made in Mealie, from a name and the categories, tags
     or other filters its recipes match.
@@ -203,7 +206,8 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
 
 1. The user's call: fix the two Southern Fried Chicken lines above. Broth to 3 cups; Texas Pete either to "hot sauce"
    with "Texas Pete" in the note, or kept as "Pepper sauce" with a store section (Condiments). Back up first.
-2. Merge PR #14, then republish `publish/` (see "Gotchas" below) and restart Desktop for the three new tools.
+2. The user: restart Desktop so its connector loads the new build and its three new tools. Afterwards, with their OK,
+   `publish/previous-ee7dd6c/` can go to the Recycle Bin, once no MealieMcp process runs from it.
 3. If the user wants the calendar on a phone: turn the feed on (a settings change, so with their OK), then get the
    address with `address` set to the tailnet one and the meal times they want, and subscribe on the phone.
 4. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
