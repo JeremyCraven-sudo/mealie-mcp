@@ -2,7 +2,7 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-09.
 
-Merged into `main`: mealie-mcp PRs #2 to #16 and homelab PR #1. This HANDOFF update is PR #17. Desktop runs the build
+Merged into `main`: mealie-mcp PRs #2 to #17 and homelab PR #1. This HANDOFF update is PR #18. Desktop runs the build
 of `main` after PR #14 since its restart on 2026-12-09 at 21:00.
 
 ## Done
@@ -207,7 +207,14 @@ of `main` after PR #14 since its restart on 2026-12-09 at 21:00.
   - The user subscribed with ICSx⁵ on Android, then asked for every meal at 6 AM, "so when I wake up I know what to
     lay out". `get_meal_plan_calendar_feed` with `times` set to 06:00 for all seven meal types gives that link (the
     zone is America/New_York). Fetched the same way, all 51 meals start at 6:00 AM Eastern and last an hour, on
-    either side of the daylight saving change. The subscription has to be switched to that link.
+    either side of the daylight saving change.
+  - The user switched the subscription to that link. The meals showed in the phone's calendar app only after they
+    allowed "External Calendar connections" there. ICSx⁵ keeps the calendar on the phone, so it never appears in
+    Google Calendar on the web or on other devices.
+  - To tell a fetch problem from a display one: Mealie's log has a line for each feed fetch, with the device's
+    tailnet address (`docker logs mealie | grep ical` on the Pi). The phone's fetches were all 200 OK.
+  - If the address leaks, `set_meal_plan_calendar_feed` with `newAddress=true` replaces it, and every link then
+    needs the new token. `on=false` turns the feed off.
   - For a phone, pass Mealie's own address, `https://pi4.<tailnet>.ts.net:8443` (its `BASE_URL`, which the API
     doesn't report), as `address`. A subscription added on the phone (Apple Calendar, or ICSx⁵ on Android) works
     while Tailscale is on. Google Calendar fetches feeds from Google's servers, which can't reach the tailnet.
@@ -216,14 +223,12 @@ of `main` after PR #14 since its restart on 2026-12-09 at 21:00.
 
 ## Left to do
 
-1. The user: switch the ICSx⁵ subscription to the 6 AM link. If the address leaks, `set_meal_plan_calendar_feed`
-   with `newAddress=true` replaces it, and every link then needs the new token; `on=false` turns the feed off.
-2. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
+1. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
    OpenAI-compatible endpoint is still beta; if imports start failing, run Mealie's provider Test or
    `ai-test-scrape.ps1 -Step test`.
-3. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
+2. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
    flags (`defaultChanged`) a prompt whose default text changed since the addition was saved.
-4. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), a `create_cookbook` tool
+3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), a `create_cookbook` tool
    (`POST /api/households/cookbooks` with a name and `queryFilterString`, as the smoke test does), and the
    `html-or-json` import tool above.
 
