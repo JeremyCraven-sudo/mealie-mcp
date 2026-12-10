@@ -2,8 +2,8 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-09.
 
-Merged into `main`: mealie-mcp PRs #2 to #13 and homelab PR #1. Open: mealie-mcp PR #14, the cookbook PDF and calendar
-feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` after PR #11, without PR #14's tools.
+Merged into `main`: mealie-mcp PRs #2 to #14 and homelab PR #1. This HANDOFF update is PR #15. `publish/` holds the
+build of `main` after PR #14; Desktop loads it at its next restart.
 
 ## Done
 
@@ -22,15 +22,18 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
     counts afterwards, `integrity_check` ok. Memory: 332 MiB after start, 457 MiB after a PDF export (limit 1000M).
   - Rollback is in the runbook; it needs that backup and loses changes made since.
 - **Claude Desktop's build is republished from `main`** without quitting Desktop. Windows lets you rename a running
-  exe but not overwrite it, and only `MealieMcp.exe`, `.dll` and `.pdb` change between builds (the other 35 files are
+  exe but not overwrite it, and only `MealieMcp.exe`, `.dll` and `.pdb` change between builds (the other 37 files are
   identical). So the running three move into a `publish/previous-…/` folder and the new ones are copied in. Desktop
   starts the new build on its next restart.
-  - `publish/` holds the build of `main` after PR #11 (ee7dd6c); the read-only smoke passes on those files (25
-    tools). The user restarted Desktop on 2026-12-09 at 06:46, and both MealieMcp processes now run that build
-    (`useFoods` is there, and `suggest_recipes` works through the connector).
+  - `publish/` holds the build of `main` after PR #14 (84475b2), swapped in on 2026-12-09 at 20:47 with the user's
+    OK ("Merge and rebuild"). Its files say 5d6a565, the branch commit with the same tree. The read-only smoke
+    passes on them (28 tools).
+  - The PR #11 build (ee7dd6c) ran from Desktop's restart at 06:46 that day. The two MealieMcp processes running at
+    the swap (started 06:46 and 20:18) keep it until Desktop restarts; its three files are in
+    `publish/previous-ee7dd6c/`.
   - The older builds in `publish/previous-95e35c6/`, `previous-3ee1f79/` and `previous-2026-10-17/` went to the
     Recycle Bin on 2026-12-09, with the user's OK (`TestResults/live-check/remove-old-builds.ps1`, gitignored, which
-    first checked that no running connector used them). `publish/` now holds only the current build and `runtimes/`.
+    first checked that no running connector used them).
 - Live checks with the new build (read-only, from the user's terminal): the smoke test passes (24 tools);
   `get_recipe` shows times again; `find_recipes` (45 minutes or less, quickest first) found 6; `export_recipe_pdf`
   saved a 129 KB PDF in about 3 seconds. `suggest_recipes` found nothing at its first default of 2 missing foods:
@@ -170,11 +173,14 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
 - **The Southern Fried Chicken re-import, checked read-only (2026-12-09).** The PDF was imported again and parsed.
   The seasonings arrive as 7 lines, the first titled "Seasonings", each linked to its existing food (salt, black
   pepper, italian seasoning, garlic powder, onion powder, chili powder, paprika), so the Build Recipe addition works.
-  All 17 lines link to a food. Two need a fix, not made:
-  - "Chicken broth, 3 cups" was saved as 2 cups. The steps use 2 cups for the collards and 1 for the gravy.
-  - "Texas Pete pepper sauce" links to "Pepper sauce", with the unit "Bottle" and no amount. That food has no store
-    section and no other recipe uses it, while "hot sauce" (Condiments) exists. "Pepper sauce" and "Bottle" were
-    made by hand during the first import and kept on purpose when it was deleted.
+  All 17 lines link to a food. Two needed a fix, made with the user's OK ("Yes, fix both") after backup
+  `pi4-2026-12-09_2051`:
+  - "Chicken broth, 3 cups" was saved as 2 cups; the steps use 2 cups for the collards and 1 for the gravy.
+    `TestResults/live-check/fix-fried-chicken-broth.ps1` (gitignored) set it to 3 and changed nothing else. The
+    recipe's lines before and after are in `out/fix-broth-2026-12-09_205210/`.
+  - "Texas Pete pepper sauce" links to "Pepper sauce", with the unit "Bottle" and no amount. No other recipe uses
+    that food, and it had no store section, so `set_food_section` filed it under Condiments, beside "hot sauce".
+    "Pepper sauce" and "Bottle" were made by hand during the first import and kept on purpose when it was deleted.
 - **The last 9 text lines linked, with the user's OK** ("Finish the 9 items", 2026-12-09), after backup
   `pi4-2026-12-09_2013`. `TestResults/live-check/link-nine-lines.ps1` (gitignored) made 6 foods with store sections:
   chili sauce and coconut aminos (Condiments), anaheim pepper (Produce), pepper jack cheese (Dairy Products), frozen
@@ -183,7 +189,7 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
   pork rib "spareribs", and sriracha "optional, or chili-garlic sauce, to taste".
   - Compared with the copies saved just before, in `out/link-nine-2026-12-09_201506/`, only those 9 lines changed.
   - All 275 lines of the 20 recipes now link to a food (counted read-only in the Pi's database).
-- **Cookbook PDFs and the meal plan calendar feed (PR #14)**, the user's picks from the ideas list:
+- **Cookbook PDFs and the meal plan calendar feed (PR #14, merged as 84475b2)**, the user's picks from the ideas list:
   - `export_cookbook_pdf` (v3.31+) saves a cookbook's PDF the way `export_recipe_pdf` does: a cover, the contents,
     then each recipe. The household has no cookbooks yet. One is made in Mealie, from a name and the categories, tags
     or other filters its recipes match.
@@ -191,8 +197,12 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
     some meal types, with start times in this PC's time zone and (v3.30+) how long each event lasts.
     `set_meal_plan_calendar_feed` turns the feed on or off, or gives it a new address. It's annotated destructive,
     since turning it off or a new address cuts off the calendars subscribed to it.
-  - The feed is off on the Pi; turning it on is the user's call. While it's on, anyone with the address who can
-    reach Mealie can read the meal plan without signing in.
+  - **The feed is on** since 2026-12-09 at about 20:53, with the user's OK ("the calendar feed with test link"). The
+    script `TestResults/live-check/feed-on.ps1` (gitignored) turned it on through the `publish/` build. While it's
+    on, anyone with the address who can reach Mealie can read the meal plan without signing in. The address isn't
+    written here, because the repo is public. `get_meal_plan_calendar_feed` with the tailnet `address` gives it.
+  - Fetched from the PC through that address with no sign-in, it returned 51 meals as all-day events, over a valid
+    certificate, with a one-hour refresh hint. The calendar is named "Mealie - Family".
   - For a phone, pass Mealie's own address, `https://pi4.<tailnet>.ts.net:8443` (its `BASE_URL`, which the API
     doesn't report), as `address`. A subscription added on the phone (Apple Calendar, or ICSx⁵ on Android) works
     while Tailscale is on. Google Calendar fetches feeds from Google's servers, which can't reach the tailnet.
@@ -201,17 +211,17 @@ feed tools with this HANDOFF update. Desktop's `publish/` build is still `main` 
 
 ## Left to do
 
-1. The user's call: fix the two Southern Fried Chicken lines above. Broth to 3 cups; Texas Pete either to "hot sauce"
-   with "Texas Pete" in the note, or kept as "Pepper sauce" with a store section (Condiments). Back up first.
-2. Merge PR #14, then republish `publish/` (see "Gotchas" below) and restart Desktop for the three new tools.
-3. If the user wants the calendar on a phone: turn the feed on (a settings change, so with their OK), then get the
-   address with `address` set to the tailnet one and the meal times they want, and subscribe on the phone.
-4. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
+1. The user: restart Desktop so its connector loads the new build and its three new tools. Afterwards, with their OK,
+   `publish/previous-ee7dd6c/` can go to the Recycle Bin, once no MealieMcp process runs from it.
+2. The user: subscribe to the calendar feed on the phone (Apple Calendar's subscribed calendars, or ICSx⁵ on
+   Android). For meal times instead of all-day events, get a new link with `times`, e.g. `{"dinner": "18:00"}`. If
+   the address leaks, `set_meal_plan_calendar_feed` with `newAddress=true` replaces it; `on=false` turns it off.
+3. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
    OpenAI-compatible endpoint is still beta; if imports start failing, run Mealie's provider Test or
    `ai-test-scrape.ps1 -Step test`.
-5. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
+4. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
    flags (`defaultChanged`) a prompt whose default text changed since the addition was saved.
-6. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), a `create_cookbook` tool
+5. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), a `create_cookbook` tool
    (`POST /api/households/cookbooks` with a name and `queryFilterString`, as the smoke test does), and the
    `html-or-json` import tool above.
 
