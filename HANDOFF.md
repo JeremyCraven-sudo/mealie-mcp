@@ -2,8 +2,8 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-09.
 
-Merged into `main`: mealie-mcp PRs #2 to #14 and homelab PR #1. This HANDOFF update is PR #15. `publish/` holds the
-build of `main` after PR #14; Desktop loads it at its next restart.
+Merged into `main`: mealie-mcp PRs #2 to #15 and homelab PR #1. This HANDOFF update is PR #16. Desktop runs the build
+of `main` after PR #14 since its restart on 2026-12-09 at 21:00.
 
 ## Done
 
@@ -28,9 +28,9 @@ build of `main` after PR #14; Desktop loads it at its next restart.
   - `publish/` holds the build of `main` after PR #14 (84475b2), swapped in on 2026-12-09 at 20:47 with the user's
     OK ("Merge and rebuild"). Its files say 5d6a565, the branch commit with the same tree. The read-only smoke
     passes on them (28 tools).
-  - The PR #11 build (ee7dd6c) ran from Desktop's restart at 06:46 that day. The two MealieMcp processes running at
-    the swap (started 06:46 and 20:18) keep it until Desktop restarts; its three files are in
-    `publish/previous-ee7dd6c/`.
+  - The user restarted Desktop at 21:00. Both MealieMcp processes then ran from the new files, and the connector
+    offered the three new tools. The PR #11 build (ee7dd6c), which had run since 06:46, is in
+    `publish/previous-ee7dd6c/` and no longer in use.
   - The older builds in `publish/previous-95e35c6/`, `previous-3ee1f79/` and `previous-2026-10-17/` went to the
     Recycle Bin on 2026-12-09, with the user's OK (`TestResults/live-check/remove-old-builds.ps1`, gitignored, which
     first checked that no running connector used them).
@@ -203,6 +203,10 @@ build of `main` after PR #14; Desktop loads it at its next restart.
     written here, because the repo is public. `get_meal_plan_calendar_feed` with the tailnet `address` gives it.
   - Fetched from the PC through that address with no sign-in, it returned 51 meals as all-day events, over a valid
     certificate, with a one-hour refresh hint. The calendar is named "Mealie - Family".
+  - The user subscribed with ICSx⁵ on Android, then asked for every meal at 6 AM, "so when I wake up I know what to
+    lay out". `get_meal_plan_calendar_feed` with `times` set to 06:00 for all seven meal types gives that link (the
+    zone is America/New_York). Fetched the same way, all 51 meals start at 6:00 AM Eastern and last an hour, on
+    either side of the daylight saving change. The subscription has to be switched to that link.
   - For a phone, pass Mealie's own address, `https://pi4.<tailnet>.ts.net:8443` (its `BASE_URL`, which the API
     doesn't report), as `address`. A subscription added on the phone (Apple Calendar, or ICSx⁵ on Android) works
     while Tailscale is on. Google Calendar fetches feeds from Google's servers, which can't reach the tailnet.
@@ -211,11 +215,9 @@ build of `main` after PR #14; Desktop loads it at its next restart.
 
 ## Left to do
 
-1. The user: restart Desktop so its connector loads the new build and its three new tools. Afterwards, with their OK,
-   `publish/previous-ee7dd6c/` can go to the Recycle Bin, once no MealieMcp process runs from it.
-2. The user: subscribe to the calendar feed on the phone (Apple Calendar's subscribed calendars, or ICSx⁵ on
-   Android). For meal times instead of all-day events, get a new link with `times`, e.g. `{"dinner": "18:00"}`. If
-   the address leaks, `set_meal_plan_calendar_feed` with `newAddress=true` replaces it; `on=false` turns it off.
+1. With the user's OK: `publish/previous-ee7dd6c/` to the Recycle Bin. Nothing has run from it since the restart.
+2. The user: switch the ICSx⁵ subscription to the 6 AM link. If the address leaks, `set_meal_plan_calendar_feed`
+   with `newAddress=true` replaces it, and every link then needs the new token; `on=false` turns the feed off.
 3. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
    OpenAI-compatible endpoint is still beta; if imports start failing, run Mealie's provider Test or
    `ai-test-scrape.ps1 -Step test`.
