@@ -116,6 +116,7 @@ if (recipes?.GetProperty("recipes") is { ValueKind: JsonValueKind.Array } r && r
 }
 
 await Call("get_meal_plan");
+await Call("get_meal_plan_calendar_feed");
 
 if (write)
 {

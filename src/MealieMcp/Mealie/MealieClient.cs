@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -5,7 +6,11 @@ using System.Text.Json.Nodes;
 
 namespace MealieMcp.Mealie;
 
-public sealed class MealieApiException(string message) : Exception(message);
+public sealed class MealieApiException(string message, HttpStatusCode? status = null) : Exception(message)
+{
+    /// <summary>The status Mealie answered with, when the failure is an error response.</summary>
+    public HttpStatusCode? Status { get; } = status;
+}
 
 /// <summary>Thin typed wrapper over the parts of the Mealie v3 REST API the tools need.</summary>
 public sealed class MealieClient
@@ -28,6 +33,9 @@ public sealed class MealieClient
             _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiToken);
         }
     }
+
+    /// <summary>The Mealie address this client talks to.</summary>
+    public Uri BaseUrl => _http.BaseAddress!;
 
     /// <summary>
     /// Mealie's version (from the public about endpoint), or null if it isn't a plain release number (e.g. a
@@ -122,6 +130,51 @@ public sealed class MealieClient
         var path = $"api/recipes/{Uri.EscapeDataString(slug)}/exports/pdf?include_images={(includeImages ? "true" : "false")}";
         using var response = await SendAsync(HttpMethod.Get, path, body: null, ct, TimeSpan.FromMinutes(2));
         return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    /// <summary>Every cookbook in the group, from all its households, by name.</summary>
+    public async Task<IReadOnlyList<Cookbook>> GetCookbooksAsync(CancellationToken ct) =>
+        (await GetAsync<Page<Cookbook>>("api/households/cookbooks?page=1&perPage=-1&orderBy=name&orderDirection=asc", ct)).Items;
+
+    /// <summary>How many recipes a cookbook holds.</summary>
+    public async Task<int> CountCookbookRecipesAsync(string cookbookId, CancellationToken ct) =>
+        (await GetAsync<Page<RecipeSummary>>($"api/recipes?cookbook={Uri.EscapeDataString(cookbookId)}&page=1&perPage=1", ct)).Total;
+
+    /// <summary>
+    /// Mealie's printable PDF of a cookbook (v3.31+): a cover, a table of contents, then each recipe. A big cookbook
+    /// on a small server takes a while.
+    /// </summary>
+    public async Task<byte[]> GetCookbookPdfAsync(string cookbookId, bool includeImages, CancellationToken ct)
+    {
+        var path = $"api/households/cookbooks/{Uri.EscapeDataString(cookbookId)}/pdf?include_images={(includeImages ? "true" : "false")}";
+        using var response = await SendAsync(HttpMethod.Get, path, body: null, ct, TimeSpan.FromMinutes(10));
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    /// <summary>The secret token in the meal plan calendar feed's address, or null while the feed is off (v3.29+).</summary>
+    public async Task<string?> GetMealPlanFeedTokenAsync(CancellationToken ct) =>
+        (await GetAsync<JsonObject>("api/households/mealplans/ical", ct))["mealplanIcalToken"]?.GetValue<string>();
+
+    /// <summary>Turns the calendar feed on with a new token, replacing any old one, whose address then stops working.</summary>
+    public async Task CreateMealPlanFeedTokenAsync(CancellationToken ct)
+    {
+        using var _ = await SendAsync(HttpMethod.Post, "api/households/mealplans/ical", body: null, ct);
+    }
+
+    /// <summary>Turns the calendar feed off; its address stops working.</summary>
+    public async Task DeleteMealPlanFeedTokenAsync(CancellationToken ct)
+    {
+        using var _ = await SendAsync(HttpMethod.Delete, "api/households/mealplans/ical", body: null, ct);
+    }
+
+    /// <summary>
+    /// The calendar feed itself (iCalendar text). The feed needs no sign-in; it's read from this client's own Mealie
+    /// address, so the API token never goes anywhere else.
+    /// </summary>
+    public async Task<string> GetMealPlanFeedAsync(string pathAndQuery, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get, pathAndQuery, body: null, ct);
+        return await response.Content.ReadAsStringAsync(ct);
     }
 
     /// <summary>Whether an AI provider is set up in Mealie, for text and for images. Null if the server can't say.</summary>
@@ -475,7 +528,7 @@ public sealed class MealieClient
                 detail = detail[..300] + "…";
             }
 
-            throw new MealieApiException($"Mealie {method} {path} failed with {(int)response.StatusCode}: {detail}");
+            throw new MealieApiException($"Mealie {method} {path} failed with {(int)response.StatusCode}: {detail}", response.StatusCode);
         }
 
         return response;

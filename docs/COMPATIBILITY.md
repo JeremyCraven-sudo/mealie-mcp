@@ -83,8 +83,18 @@ gets text times, as the UI saved them then; on v3.32.0 it gets structured ones.
   `add_meal_plan_entry`, `update_meal_plan_entry` and `add_meal_plan_to_shopping_list`. A week starts on the
   household's `firstDayOfWeek` (Sunday by default).
 - Recipe PDF export (`GET /api/recipes/{slug}/exports/pdf`, v3.32). Used by `export_recipe_pdf`.
+- Cookbook PDF export (`GET /api/households/cookbooks/{id}/pdf?include_images=`, v3.31): a cover, a table of contents,
+  then every recipe in the cookbook, sorted by name. Used by `export_cookbook_pdf`. It finds the cookbook by name or
+  slug in `GET /api/households/cookbooks`, and counts its recipes first (`GET /api/recipes?cookbook=<id>`) so it can
+  refuse an empty one.
+- A meal plan iCal feed (v3.29). `GET`, `POST` and `DELETE /api/households/mealplans/ical` read, create or replace, and
+  remove the household's token; from v3.30, `POST` and `DELETE` need a user who can manage the household. The feed is
+  `GET /api/households/mealplans/ical/{token}`, with no sign-in: the last 90 days and every later entry. Its options
+  are `types` (repeated), `includeNotes`, a start time per meal type (`dinner=18:30`) with `tz`, and from v3.30
+  `duration` in minutes. Used by `get_meal_plan_calendar_feed` and `set_meal_plan_calendar_feed`. Checked on v3.32:
+  Mealie reads the camelCase `includeNotes`, and a new token stops the old address at once.
 - `GET /api/recipes/suggestions` predates v3.28; `suggest_recipes` uses it.
-- Also new, not used yet: cookbook PDF export, a meal plan iCal feed, merging labels and tools, and AI prompt overrides.
+- Also new, not used yet: merging labels and tools, and AI prompt overrides.
 
 The tools check the server's version (`/api/app/about`) before using a newer feature and say which release it needs,
-so they keep working, with less, against v3.28. The full smoke test passes on v3.28.0 (90 checks) and v3.32.0 (105).
+so they keep working, with less, against v3.28. The full smoke test passes on v3.28.0 (110 checks) and v3.32.0 (133).

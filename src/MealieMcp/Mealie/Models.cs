@@ -76,6 +76,9 @@ public sealed record ShoppingListSummary(string Id, string? Name);
 
 public sealed record Label(string Id, string Name);
 
+/// <summary>A cookbook: a named page of the recipes that match its filter.</summary>
+public sealed record Cookbook(string Id, string Name, string? Slug, string? Description);
+
 public sealed record ShoppingListItem(
     string Id,
     string ShoppingListId,
