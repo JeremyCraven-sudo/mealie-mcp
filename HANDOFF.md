@@ -1,8 +1,8 @@
 # Handoff: Mealie v3.28.0 → v3.32.0
 
-Where this round stands, so a later round can pick it up. Updated 2026-12-08.
+Where this round stands, so a later round can pick it up. Updated 2026-12-09.
 
-Everything from this round is merged into `main`: mealie-mcp PRs #2 to #11 and this HANDOFF update, and homelab PR #1.
+Everything from this round is merged into `main`: mealie-mcp PRs #2 to #12 and this HANDOFF update, and homelab PR #1.
 No PRs are open.
 
 ## Done
@@ -25,12 +25,12 @@ No PRs are open.
   exe but not overwrite it, and only `MealieMcp.exe`, `.dll` and `.pdb` change between builds (the other 35 files are
   identical). So the running three move into a `publish/previous-…/` folder and the new ones are copied in. Desktop
   starts the new build on its next restart.
-  - The user restarted Desktop on 2026-12-08 at 19:17, so it runs the build of PR #6 (3ee1f79). Through its
-    connector, `get_meal_plan` and `suggest_recipes` work.
-  - `publish/` now holds the build of `main` after PR #11 (ee7dd6c). The PR #9 files (95e35c6) are in
-    `publish/previous-95e35c6/`, and the 3ee1f79 files that Desktop still runs are in `publish/previous-3ee1f79/`.
-    The read-only smoke passes on the `publish/` files (25 tools).
-  - The October build in `publish/previous-2026-10-17/` is no longer used.
+  - `publish/` holds the build of `main` after PR #11 (ee7dd6c); the read-only smoke passes on those files (25
+    tools). The user restarted Desktop on 2026-12-09 at 06:46, and both MealieMcp processes now run that build
+    (`useFoods` is there, and `suggest_recipes` works through the connector).
+  - The older builds in `publish/previous-95e35c6/`, `previous-3ee1f79/` and `previous-2026-10-17/` went to the
+    Recycle Bin on 2026-12-09, with the user's OK (`TestResults/live-check/remove-old-builds.ps1`, gitignored, which
+    first checked that no running connector used them). `publish/` now holds only the current build and `runtimes/`.
 - Live checks with the new build (read-only, from the user's terminal): the smoke test passes (24 tools);
   `get_recipe` shows times again; `find_recipes` (45 minutes or less, quickest first) found 6; `export_recipe_pdf`
   saved a 129 KB PDF in about 3 seconds. `suggest_recipes` found nothing at its first default of 2 missing foods:
@@ -55,6 +55,13 @@ No PRs are open.
     but only for lines linked to those foods.
   - To undo, call `set_food_on_hand` with the names in `TestResults/live-check/onhand.json` (gitignored) and
     `onHand=false`.
+- **15 more staples on hand** (2026-12-09, the user asked), after backup `pi4-2026-12-09_0651.tar.gz`: oil, Neutral
+  oil, vegetable oil, canola oil, olive oil, extra-virgin olive oil, butter, flour, All-purpose flour, sugar, milk,
+  egg, broth, chicken broth and water.
+  - Left off on purpose, because on-hand foods are also skipped when a whole recipe goes onto a shopping list:
+    specialty oils, nut and apple butters, other flours, brown and confectioners sugar, plant and condensed milks,
+    vegetable and beef broth.
+  - To undo, call `set_food_on_hand` with those names and `onHand=false`.
 - Live read-only checks with the PR #6 build, for "chicken, rice, onion, garlic":
   - Allowing up to 20 missing foods, Santa Fe Skillet Chicken and Pork Belly Fried Rice miss 6 each, and Ribs & Mac
     misses 10 (last).
@@ -124,20 +131,57 @@ No PRs are open.
   - Tools that need a newer Mealie check `/api/app/about` and say which version they need.
   - Unit tests: 93 pass. Full smoke: 90 of 90 checks on v3.28.0, 105 of 105 on v3.32.0, with
     `scripts/throwaway-mealie/fake-ai.py` standing in for the AI provider.
+- **Mealie's own AI import runs on Gemini (2026-12-09)**, so recipes can be imported from a phone without Claude
+  Desktop. The user added the provider in Mealie (the key lives only there): `gemini-3.8-flash` through
+  `https://generativelanguage.googleapis.com/v1beta/openai/`, as both the default and the image provider.
+  - Not Claude: Mealie's build-recipe step sends `OpenAIRecipe`, which has 20 nullable (union-type) fields, and
+    Anthropic documents a limit of 16 per request, so imports would likely fail with a 400 (not tried live). Chat
+    subscriptions (Claude, ChatGPT, Gemini) include no API keys. Not built, but possible: a tool on
+    `POST /api/recipes/create/html-or-json`, where Claude reads the photo and saves the recipe without Mealie's AI.
+  - The Gemini project is on prepaid billing. Per Google's docs, an HTTP 402 means the prepaid balance is empty: the
+    API stops until credits are added, with no automatic charges unless auto-reload is set up. That happened for a
+    few minutes before the first credits landed.
+  - Measured cost: one photo import (read the photo, build, step details, plus the optional AI parse) is about
+    $0.013, roughly 390 per $5. Google's listed price for this model doubles on 2027-01-01.
+  - Checks that save nothing, `TestResults/live-check/ai-test-scrape.ps1` (gitignored; `-Step test|import|parser`):
+    - Mealie's provider test passes, text and image.
+    - An AI import of a recipe page runs every step in about 45 s. It returned no times for that busy page, though
+      a clean source gets all three; link imports try Mealie's regular reader first anyway.
+    - The AI parser read 7 of 7 sample lines right; 6 matched existing foods.
+  - **Prompt additions**, in append mode: Mealie's own prompts stay (and keep getting Mealie's updates), and ours
+    follow them under "Additional instructions". Each was tested unsaved first, composed the way Mealie composes
+    prompts, then saved after backups `pi4-2026-12-09_1901` and `_1943`. The texts are
+    `TestResults/live-check/prompt-parse-ingredients.txt` and `prompt-build-recipe.txt` (gitignored); save them with
+    `set-ai-prompts.ps1`, or remove both with `-Reset`.
+    - Parse Ingredients: food names as the household's food list has them (singular and lowercase, variety kept,
+      size and prep in the note, "ground" left off spices); "pepper" alone is black pepper; a list of different
+      ingredients is never substitutes, so the whole line stays in the note to split by hand.
+    - Build Recipe: a line listing several ingredients without amounts becomes one line per ingredient, with a label
+      like "Seasonings" as the first one's title. Alternatives ("and/or", "or") and lines with one shared amount
+      stay whole.
+  - First real import, from a phone over Tailscale: a cookbook PDF, "Southern Fried Chicken with Mashed Potatoes,
+    Gravy, & Collards" (about 50 s, 3 Gemini calls). Parsing made its "Seasonings: salt, pepper, …" line one new
+    catch-all food, "Seasonings", with the other spices as substitutes. That led to the last two prompt rules above.
+    With the user's OK, both copies imported and the "Seasonings" food were deleted
+    (`TestResults/live-check/delete-test-import.ps1`, after backup `pi4-2026-12-09_1952`), so it can be re-imported.
+  - Imports don't link ingredients. Each imported recipe needs a Parse pass with the AI parser before suggestions
+    and shopping lists see its foods.
 
 ## Left to do
 
-1. The user: quit Claude Desktop fully (tray icon too) and reopen it once more, so it starts the PR #11 build, then
-   ask it for suggestions. Once that works, `publish/previous-95e35c6/`, `publish/previous-3ee1f79/` and
-   `publish/previous-2026-10-17/` can go. To roll back before then, move the three files from
-   `publish/previous-95e35c6/` back into `publish/` while Desktop is quit.
-2. Maybe, if the user wants:
-   - The 9 lines still text. Six name foods Mealie doesn't have ("hamburger buns", "coconut aminos", "pepper jack");
-     `parse_recipe_ingredients` can create those (`createFoods=true`). The other three need a call each: canned diced
-     tomatoes, "3 racks spareribs" and the sriracha line.
-   - Mark more staples on hand: oil, butter, flour, sugar, milk, eggs, broth, water.
-3. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
-   plan iCal feed (only reachable on the tailnet).
+1. The user: re-import the Southern Fried Chicken PDF and parse it, then check read-only that the seasonings arrive
+   as 7 lines under "Seasonings" and link to existing foods (salt, black pepper, italian seasoning, garlic powder,
+   onion powder, chili powder, paprika). That is the first real import with the Build Recipe addition.
+2. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
+   OpenAI-compatible endpoint is still beta; if imports start failing, run Mealie's provider Test or
+   `ai-test-scrape.ps1 -Step test`.
+3. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
+   flags (`defaultChanged`) a prompt whose default text changed since the addition was saved.
+4. Maybe, if the user wants: the 9 lines still text. Six name foods Mealie doesn't have ("hamburger buns", "coconut
+   aminos", "pepper jack"); `parse_recipe_ingredients` can create those (`createFoods=true`). The other three need a
+   call each: canned diced tomatoes, "3 racks spareribs" and the sriracha line.
+5. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), cookbook PDF export, the meal
+   plan iCal feed (only reachable on the tailnet), and the `html-or-json` import tool above.
 
 ## Resuming the test setup
 
