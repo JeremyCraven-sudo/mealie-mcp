@@ -2,7 +2,7 @@
 
 Where this round stands, so a later round can pick it up. Updated 2026-12-09.
 
-Merged into `main`: mealie-mcp PRs #2 to #15 and homelab PR #1. This HANDOFF update is PR #16. Desktop runs the build
+Merged into `main`: mealie-mcp PRs #2 to #16 and homelab PR #1. This HANDOFF update is PR #17. Desktop runs the build
 of `main` after PR #14 since its restart on 2026-12-09 at 21:00.
 
 ## Done
@@ -29,8 +29,9 @@ of `main` after PR #14 since its restart on 2026-12-09 at 21:00.
     OK ("Merge and rebuild"). Its files say 5d6a565, the branch commit with the same tree. The read-only smoke
     passes on them (28 tools).
   - The user restarted Desktop at 21:00. Both MealieMcp processes then ran from the new files, and the connector
-    offered the three new tools. The PR #11 build (ee7dd6c), which had run since 06:46, is in
-    `publish/previous-ee7dd6c/` and no longer in use.
+    offered the three new tools. The PR #11 build (ee7dd6c), which had run since 06:46, went from
+    `publish/previous-ee7dd6c/` to the Recycle Bin with the user's OK (`remove-old-builds.ps1 -Names
+    previous-ee7dd6c`). `publish/` now holds only the current build and `runtimes/`.
   - The older builds in `publish/previous-95e35c6/`, `previous-3ee1f79/` and `previous-2026-10-17/` went to the
     Recycle Bin on 2026-12-09, with the user's OK (`TestResults/live-check/remove-old-builds.ps1`, gitignored, which
     first checked that no running connector used them).
@@ -215,15 +216,14 @@ of `main` after PR #14 since its restart on 2026-12-09 at 21:00.
 
 ## Left to do
 
-1. With the user's OK: `publish/previous-ee7dd6c/` to the Recycle Bin. Nothing has run from it since the restart.
-2. The user: switch the ICSx⁵ subscription to the 6 AM link. If the address leaks, `set_meal_plan_calendar_feed`
+1. The user: switch the ICSx⁵ subscription to the 6 AM link. If the address leaks, `set_meal_plan_calendar_feed`
    with `newAddress=true` replaces it, and every link then needs the new token; `on=false` turns the feed off.
-3. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
+2. Keep an eye on Gemini: the prepaid balance in AI Studio, and the price doubling on 2027-01-01. Its
    OpenAI-compatible endpoint is still beta; if imports start failing, run Mealie's provider Test or
    `ai-test-scrape.ps1 -Step test`.
-4. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
+3. After a Mealie upgrade, look at the AI Prompts page. Our additions are appended, so they keep working, but Mealie
    flags (`defaultChanged`) a prompt whose default text changed since the addition was saved.
-5. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), a `create_cookbook` tool
+4. Ideas not built: a `mark_recipe_made` tool (`PATCH /api/recipes/{slug}/last-made`), a `create_cookbook` tool
    (`POST /api/households/cookbooks` with a name and `queryFilterString`, as the smoke test does), and the
    `html-or-json` import tool above.
 
